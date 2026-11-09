@@ -13,7 +13,6 @@ from typing import Any, cast
 from contextlib import suppress
 
 from aiogram import Bot, F, Router
-from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import CommandObject, CommandStart
@@ -24,7 +23,8 @@ from other.widgets_tools import WidgetHtmlError, load_widget_html, send_widget
 
 router = Router()
 
-#: Prefix of every widget deep link payload.
+#: Prefix of every widget deep link payload. The prefix is exclusive to widgets,
+#: so any matching payload belongs to this router and is never handed over.
 PAYLOAD_PREFIX = "game_"
 
 #: Fixed widget size anchor (the game canvas is 440 px tall).
@@ -45,8 +45,9 @@ async def cmd_widget(message: Message, command: CommandObject, bot: Bot) -> None
         html_code = load_widget_html(slug)
         await send_widget(bot, message.chat.id, html_code, caption=WIDGET_CAPTION, height=WIDGET_HEIGHT)
     except KeyError:
-        # Unknown widget: let the update go to the next handler instead of swallowing it.
-        raise SkipHandler(f"unknown widget: {slug}")
+        # The game_ namespace is ours: a broken link must be answered here, not by a chat handler.
+        logger.info(f"Unknown widget requested: {slug!r}")
+        await message.answer("Виджет не найден. Проверьте ссылку.")
     except (TelegramAPIError, WidgetHtmlError) as exc:
         logger.warning(f"Failed to send widget {slug!r} to chat {message.chat.id}: {exc}")
         # The user may be unreachable for the same reason the widget failed.

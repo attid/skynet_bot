@@ -25,12 +25,15 @@
 2. [x] `other/widgets_tools.py` — `SendWidget(TelegramMethod[Message])`, `validate_widget_html()`
    (32768 / zlib-9 ≤ 4096 / NUL), `available_widgets()`, `has_widget()`, `load_widget_html()`,
    `send_widget()`, `send_widget_file()`; `allow_queries` не передаётся.
-3. [x] `routers/widgets.py` — `CommandStart(deep_link=True, magic=^game_[a-z0-9_]{1,32}$)`,
-   только приватный чат; неизвестный slug → `SkipHandler`; ошибка Telegram API → сообщение пользователю.
-   `register_handlers` с приоритетом 20.
+3. [x] `routers/widgets.py` — `CommandStart(deep_link=True, magic=^game_[a-z0-9_-]{1,32}$)`,
+   только приватный чат; префикс `game_` — эксклюзивный namespace роутера, поэтому битая ссылка
+   отвечает 「Виджет не найден. Проверьте ссылку.」 и **не** передаётся дальше (иначе апдейт уходит
+   в `talk_handlers` и получает GPT-ответ); ошибка Telegram API/битый файл → «Не удалось отправить
+   виджет». `register_handlers` с приоритетом 20.
 4. [x] `tests/other/test_widgets_tools.py` — границы валидатора, каталог виджетов, форма запроса
    `sendWidget` на `mock_telegram` (`html`, `chat_id`, `caption`, `height`; без `allow_queries`).
-5. [x] `tests/routers/test_widgets.py` — отправка по deep link, неизвестный slug, группа,
+5. [x] `tests/routers/test_widgets.py` — отправка по deep link, неизвестный slug (ответ
+   「Виджет не найден」, в т.ч. проверка, что апдейт не доходит до chat-handler'а), группа,
    регрессия по чужим payload'ам (`grist`, `eurmtl_*`, `admin_*`, пустой `/start`), ошибка API.
 6. [x] Проверка: `ruff format --check`, `ruff check`, `pyright`, `pytest` по затронутым тестам.
 7. [x] Ревью внешним агентом (`agy`, 2 круга): отчёты `docs/drafts/agy_widget_game_round1_review.md`,

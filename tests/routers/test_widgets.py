@@ -80,14 +80,16 @@ async def test_deep_link_sends_static_widget(mock_telegram, router_bot, dp):
 
 
 @pytest.mark.asyncio
-async def test_unknown_widget_is_skipped(mock_telegram, router_bot, dp):
-    """A known prefix with no matching file must not produce a message."""
+async def test_unknown_widget_is_reported(mock_telegram, router_bot, dp):
+    """A known prefix with no matching file is answered here, not sent as a widget."""
     dp.include_router(widgets_router)
 
     await dp.feed_update(bot=router_bot, update=make_start_update("game_no_such_widget"))
 
     assert not sent_widget_requests(mock_telegram)
-    assert not [request for request in mock_telegram.get_requests() if request["method"] == "sendMessage"]
+    answers = [request for request in mock_telegram.get_requests() if request["method"] == "sendMessage"]
+    assert len(answers) == 1
+    assert "Виджет не найден" in answers[0]["data"]["text"]
 
 
 @pytest.mark.asyncio
@@ -161,8 +163,8 @@ async def test_blocked_bot_does_not_crash_handler(mock_telegram, router_bot, dp)
 
 
 @pytest.mark.asyncio
-async def test_unknown_widget_skips_to_the_next_router(mock_telegram, router_bot, dp):
-    """SkipHandler hands the update over: a following catch-all router must see it."""
+async def test_unknown_widget_is_not_handed_to_a_chat_handler(mock_telegram, router_bot, dp):
+    """The game_ namespace is ours: a chat catch-all must not see the update (it would call GPT)."""
     fallback_router = Router()
     seen: list[str] = []
 
@@ -175,7 +177,7 @@ async def test_unknown_widget_skips_to_the_next_router(mock_telegram, router_bot
 
     await dp.feed_update(bot=router_bot, update=make_start_update("game_no_such_widget"))
 
-    assert seen == ["/start game_no_such_widget"]
+    assert seen == []
     assert not sent_widget_requests(mock_telegram)
 
 
