@@ -44,6 +44,15 @@
    (зеркало подписи Bot API).
 
 ## Риски и открытые вопросы
+- **Блокер живого запуска (2026-11-09)**: прод ходит в собственный Bot API сервер (`TELEGRAM_API_URL`),
+  образ `aiogram/telegram-bot-api` — версии **10.3**, поэтому `sendWidget` возвращает
+  `Not Found: method not found`, а обработчик отвечает «Не удалось отправить виджет».
+  Код при этом работает: облачный `api.telegram.org` метод уже знает (на фейковый токен отвечает
+  `401`, а не `404`), а поломка только в локальном сервере. Нужно дождаться тега
+  `aiogram/telegram-bot-api:10.4` (апстрим `tdlib/telegram-bot-api` уже содержит
+  «Update version to 10.4») и заменить `latest` на явный тег `10.4`.
+  Проверка после обновления: `curl -s "$TELEGRAM_API_URL/bot$TOKEN/sendWidget" -d chat_id=<id> --data-urlencode 'html=<p>hi</p>'`
+  (до: `error_code: 404, method not found`; после: `ok: true`).
 - Метода нет в aiogram → типизированных `Message.widget` / `Update.widget_query` нет; ответ приходит
   как обычный `Message` (лишние поля сохраняются благодаря `extra="allow"`).
 - Форвард и группы в продакшне недоступны — проверить можно только на тестовом сервере.
