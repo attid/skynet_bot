@@ -1,0 +1,36 @@
+<!doctype html>
+<html><head><style>
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;width:100%;background:#102637;color:#f1f6e8;font-family:system-ui,sans-serif}
+#game{position:relative;width:100%;height:440px;overflow:hidden;background:#102637}
+#sky{position:absolute;left:0;top:0;width:100%;height:265px;background:linear-gradient(#102637,#315c71)}
+#peak1{position:absolute;left:12%;top:102px;width:210px;height:210px;background:#477586;transform:rotate(45deg);border-radius:4px}
+#peak2{position:absolute;left:53%;top:155px;width:160px;height:160px;background:#325f70;transform:rotate(45deg);border-radius:4px}
+#snow{position:absolute;left:34%;top:91px;width:62px;height:62px;background:#eaf5e9;transform:rotate(45deg);border-radius:3px}
+#ground{position:absolute;top:260px;left:0;width:100%;height:180px;background:#204f52}
+#title{position:absolute;top:12px;left:0;width:100%;text-align:center;font-size:21px;letter-spacing:4px;font-weight:800;color:#f8f7df}
+#hint{position:absolute;top:48px;left:0;width:100%;text-align:center;font-size:12px;color:#d4e7dc}
+#steps{position:absolute;top:160px;left:8%;right:8%;height:160px}
+.step{height:40px;border-top:1px dashed #97b7aa;color:#d7f0d7;text-align:right;font-size:12px;padding:3px 6px}
+#letters{position:absolute;left:8%;width:84%;top:180px;height:205px;display:flex;align-items:flex-end;justify-content:space-between}
+.tile{width:30%;height:58px;margin:0;border:2px solid #e3f9bf;border-radius:12px;background:#8bce95;color:#143c41;font-size:35px;font-weight:900;touch-action:none;transition:transform .2s ease}
+#status{position:absolute;bottom:calc(9px + env(safe-area-inset-bottom));left:6%;width:88%;text-align:center;font-size:12px;color:white}
+#win{position:absolute;top:95px;left:10%;width:80%;padding:20px;text-align:center;border:2px solid #b8e7aa;border-radius:14px;background:#204f52;color:white;display:none}
+#reset{font-size:16px;background:#bcf1ac;border:0;padding:9px;border-radius:8px}
+</style></head><body>
+<div id="game">
+<div id="sky"></div><div id="peak1"></div><div id="peak2"></div><div id="snow"></div><div id="ground"></div>
+<div id="title">MONTE LIBERO</div><div id="hint">Подними все буквы к вершине!</div>
+<div id="steps"><div class="step">IV</div><div class="step">III</div><div class="step">II</div><div class="step">I</div></div>
+<div id="letters"><button class="tile" id="m">M</button><button class="tile" id="t">T</button><button class="tile" id="l">L</button></div>
+<div id="status">Нажимай M, T и L по очереди ↑</div>
+<div id="win"><h2>ПОБЕДА! ⛰</h2><p>Вместе к вершине!</p><button id="reset">Ещё раз</button></div>
+</div>
+<script>
+var a=[0,0,0];var ids=['m','t','l'];var b=ids.map(function(x){return document.getElementById(x)});var last=[0,0,0];var done=false;var msg=document.getElementById('status');
+function draw(){for(var i=0;i<3;i++){b[i].style.transform='translateY('+(-a[i]*40)+'px)'}}
+function tap(i){if(done)return;var lo=Math.min(a[(i+1)%3],a[(i+2)%3]);if(a[i]>=4){msg.textContent='Эта буква уже наверху';return}if(a[i]>lo){msg.textContent='Сначала подтяни остальные!';return}a[i]++;last[i]=Date.now();draw();msg.textContent='Уровни: '+a.join(' / ');if(a[0]===4&&a[1]===4&&a[2]===4){done=true;document.getElementById('win').style.display='block';}}
+for(var i=0;i<3;i++){(function(j){b[j].addEventListener('click',function(){tap(j)})})(i)}
+setInterval(function(){if(done)return;var changed=false;for(var i=0;i<3;i++){if(a[i]>0&&Date.now()-last[i]>4500){a[i]--;last[i]=Date.now();changed=true}}if(changed){draw();msg.textContent='Буквы спускаются — не останавливайся!'}},500);
+document.getElementById('reset').addEventListener('click',function(){a=[0,0,0];last=[0,0,0];done=false;document.getElementById('win').style.display='none';msg.textContent='Нажимай M, T и L по очереди ↑';draw()});
+</script></body></html>
