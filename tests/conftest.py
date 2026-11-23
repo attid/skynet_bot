@@ -155,8 +155,29 @@ async def mock_telegram(telegram_server_config):
 
         # Default responses for common methods
         if method == "getMe":
+            # Bot API 10.5: getMe returns BotFullInfo, so the boolean flags below are required.
             return web.json_response(
-                {"ok": True, "result": {"id": 123456, "is_bot": True, "first_name": "TestBot", "username": "test_bot"}}
+                {
+                    "ok": True,
+                    "result": {
+                        "id": 123456,
+                        "is_bot": True,
+                        "first_name": "TestBot",
+                        "username": "test_bot",
+                        "can_join_groups": True,
+                        "can_read_all_group_messages": False,
+                        "supports_guest_queries": False,
+                        "supports_inline_queries": False,
+                        "needs_inline_query_location": False,
+                        "can_connect_to_business": False,
+                        "has_main_web_app": False,
+                        "has_topics_enabled": False,
+                        "allows_users_to_create_topics": False,
+                        "has_topic_sidebar": False,
+                        "can_manage_bots": False,
+                        "supports_join_request_queries": False,
+                    },
+                }
             )
         elif method in ("sendMessage", "forwardMessage"):
             chat_id = data.get("chat_id", 0)
