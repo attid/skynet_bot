@@ -1,5 +1,6 @@
 import aiohttp
 import asyncio
+import os
 import time
 from dataclasses import dataclass
 from typing import Optional, Dict, Any, Union
@@ -199,5 +200,93 @@ async def get_eurmtl_xdr(url: str) -> str:
     raise EurmtlXdrError(f"тулза не вернула xdr ({request_url}), проверь что ссылка живая")
 
 
-if __name__ == "__main__":
-    asyncio.run(main())
+EURMTL_CHANNEL_POST_URL = "https://eurmtl.me/remote/d2_channel_post"
+CHANNEL_POST_TIMEOUT_S = 10
+CHANNEL_POST_RETRY_DELAYS = (2.0, 10.0)
+_sleep = asyncio.sleep
+
+
+class EurmtlChannelPostError(Exception):
+    """Raised when a channel post was not delivered to eurmtl.me after all retries."""
+
+
+def _channel_post_url() -> str:
+    return os.getenv("EURMTL_CHANNEL_POST_URL", EURMTL_CHANNEL_POST_URL)
+
+
+async def post_eurmtl_channel_post(payload: dict[str, Any]) -> None:
+    """Deliver a channel post dump (``message.model_dump(mode="json")``) to eurmtl.me.
+
+    The site owns all import logic; the bot is only the transport. Network errors,
+    timeouts and 5xx responses are retried (``1 + len(CHANNEL_POST_RETRY_DELAYS)``
+    attempts). Any 4xx response (bad key, unknown route, malformed payload) is final
+    and is not retried. Every failure raises so ``sentry_error_handler`` reports the
+    lost post; a 2xx response is the only silent outcome (the site answers 200 with
+    ``{"status": "imported" | "ignored", ...}``). Each call uses its own
+    ``aiohttp.ClientSession`` with a total timeout: the shared ``http_session_manager``
+    has no per-request timeout and hides the error type.
+
+    Args:
+        payload: Channel post as returned by aiogram ``Message.model_dump(mode="json")``.
+
+    Raises:
+        EurmtlChannelPostError: when the site rejected the post or every attempt failed.
+    """
+    url = _channel_post_url()
+    headers = {
+        "Authorization": f"Bearer {config.eurmtl_key}",
+        "Content-Type": "application/json",
+    }
+    chat = payload.get("chat")
+    message_id = payload.get("message_id")
+    chat_id = chat.get("id") if isinstance(chat, dict) else None
+    attempts = len(CHANNEL_POST_RETRY_DELAYS) + 1
+    last_error = "no attempt made"
+    attempt = 0
+
+    timeout = aiohttp.ClientTimeout(total=CHANNEL_POST_TIMEOUT_S)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        for attempt in range(1, attempts + 1):
+            try:
+                async with session.post(url, json=payload, headers=headers) as response:
+                    status = response.status
+                    body = (await response.text(errors="replace"))[:300]
+            except (aiohttp.ClientError, TimeoutError) as exc:
+                last_error = f"{type(exc).__name__}: {exc}"
+            else:
+                if 200 <= status < 300:
+                    logger.info(
+                        "post_eurmtl_channel_post: delivered message_id={} chat_id={} status={} answer={}",
+                        message_id,
+                        chat_id,
+                        status,
+                        body,
+                    )
+                    return
+                last_error = f"status {status}: {body}"
+                if 400 <= status < 500:
+                    break
+
+            if attempt < attempts:
+                delay = CHANNEL_POST_RETRY_DELAYS[attempt - 1]
+                logger.warning(
+                    "post_eurmtl_channel_post: attempt {}/{} failed message_id={} chat_id={} error={} retry in {}s",
+                    attempt,
+                    attempts,
+                    message_id,
+                    chat_id,
+                    last_error,
+                    delay,
+                )
+                await _sleep(delay)
+
+    logger.error(
+        "post_eurmtl_channel_post: giving up message_id={} chat_id={} attempt={} error={}",
+        message_id,
+        chat_id,
+        attempt,
+        last_error,
+    )
+    raise EurmtlChannelPostError(
+        f"channel post message_id={message_id} chat_id={chat_id} not delivered (attempt {attempt}): {last_error}"
+    )
