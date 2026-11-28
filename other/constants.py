@@ -37,7 +37,6 @@ class MTLChats:
     SerpicaGroup = -1001589557564
     BotsChanel = -1002263825546
     MTLIDGroup = -1001713504799  # MTL ID Group
-    MTLACouncilChannel = -1002042260878  # канал совета МТЛА (Council Announcements)
 
 
 class BotValueTypes(Enum):
