@@ -80,3 +80,6 @@ Use Conventional Commits:
 - `refactor(scope): ...`
 - `docs(scope): ...`
 - `chore(scope): ...`
+
+No commit or push while the task's plan is still in `docs/exec-plans/active/` —
+see AGENTS.md «Commit Gate».
