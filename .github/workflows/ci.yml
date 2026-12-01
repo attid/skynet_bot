@@ -167,3 +167,11 @@ jobs:
             CACHEBUST=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Notify Telegram
+        run: |
+          SHORT_SHA=${GITHUB_SHA::7}
+          curl -s -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_TOKEN }}/sendMessage" \
+            -H "Content-Type: application/json" \
+            -d "{\"chat_id\": \"-1003339919065\", \"text\": \"Docker images pushed: ${SHORT_SHA} /info_skynet_bot\"}"
+          
