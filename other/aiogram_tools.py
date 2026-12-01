@@ -1,5 +1,6 @@
 import asyncio
 import html
+import json
 import re
 from enum import Enum
 from typing import Any
@@ -15,6 +16,7 @@ from aiogram.types import (
     ReactionTypeCustomEmoji,
     User,
 )
+from aiogram.utils.serialization import deserialize_telegram_object_to_python
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from middlewares.retry import logger
@@ -275,9 +277,13 @@ def describe_reply_dump(message: Message, limit: int = 2500) -> str:
         parts.append("reply=None")
     else:
         try:
+            # The official dumper resolves aiogram ``Default`` placeholders that
+            # ``model_dump_json`` cannot serialize: a replied message with a link carries
+            # them in ``link_preview_options``. It also drops ``None`` fields.
+            dumped = deserialize_telegram_object_to_python(reply)
             parts.append(f"reply_type={type(reply).__name__}")
-            parts.append(f"reply_keys={sorted(reply.model_dump(exclude_none=True).keys())}")
-            parts.append(f"reply_dump={reply.model_dump_json(exclude_none=True)[:limit]}")
+            parts.append(f"reply_keys={sorted(dumped)}")
+            parts.append(f"reply_dump={json.dumps(dumped, ensure_ascii=False)[:limit]}")
         except Exception:
             logger.exception("cannot dump replied message")
             parts.append(f"reply_repr={reply!r}"[:limit])

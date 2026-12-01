@@ -7,6 +7,7 @@ posts). Polls stay with ``routers/polls.py``; edits are not forwarded.
 
 from aiogram import F, Router
 from aiogram.types import Message
+from aiogram.utils.serialization import deserialize_telegram_object_to_python
 from loguru import logger
 
 from other.constants import MTLChats
@@ -19,6 +20,15 @@ router = Router()
 async def forward_mtla_council_post(message: Message) -> None:
     """Send the raw post to eurmtl.me.
 
+    The payload is built with aiogram's ``deserialize_telegram_object_to_python``:
+    a plain ``model_dump(mode="json")`` raises ``PydanticSerializationError`` for
+    every post with a link, because the received ``link_preview_options`` carries
+    ``Default`` placeholders meant for outgoing methods. The utility resolves the
+    placeholders and drops ``None`` fields, so only what Telegram sent goes to the
+    site. It is the documented way to dump incoming objects (aiogram docs,
+    utils/serialization) and, unlike ``exclude_unset``, also works after
+    ``feed_update`` re-creates an update and marks the placeholders as set.
+
     A final delivery failure raises ``EurmtlChannelPostError`` on purpose: it is
     reported by ``sentry_error_handler`` and the post is considered lost.
     """
@@ -27,7 +37,7 @@ async def forward_mtla_council_post(message: Message) -> None:
         message.message_id,
         message.chat.id,
     )
-    await post_eurmtl_channel_post(message.model_dump(mode="json"))
+    await post_eurmtl_channel_post(deserialize_telegram_object_to_python(message))
 
 
 def register_handlers(dp, bot):

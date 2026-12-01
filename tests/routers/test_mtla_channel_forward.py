@@ -73,7 +73,8 @@ async def cleanup_router():
         forward_router._parent_router = None
 
 
-def make_channel_post(chat_id: int, text: str | None = POST_TEXT, poll: types.Poll | None = None) -> types.Update:
+def make_channel_post(chat_id: int, text: str | None = POST_TEXT, **extra) -> types.Update:
+    """Channel post update; ``extra`` are the fields Telegram sent (only those are forwarded)."""
     return types.Update(
         update_id=1,
         channel_post=types.Message(
@@ -81,7 +82,7 @@ def make_channel_post(chat_id: int, text: str | None = POST_TEXT, poll: types.Po
             date=datetime.datetime.fromtimestamp(1760000000),
             chat=types.Chat(id=chat_id, type="channel"),
             text=text,
-            poll=poll,
+            **extra,
         ),
     )
 
@@ -106,7 +107,45 @@ async def test_council_post_is_forwarded_with_bearer_and_dump(
     assert body["chat"]["type"] == "channel"
     assert body["text"] == POST_TEXT
     assert body["date"] == 1760000000
-    assert body["poll"] is None
+    assert "poll" not in body
+
+
+@pytest.mark.parametrize(
+    "link_preview_options",
+    [
+        {"url": "https://eurmtl.me/sign_tools/abc"},
+        {"url": "https://eurmtl.me/sign_tools/abc", "is_disabled": False},
+        {"is_disabled": True},
+    ],
+    ids=["url", "url-and-enabled", "disabled"],
+)
+@pytest.mark.asyncio
+async def test_post_with_link_preview_is_forwarded(
+    mock_telegram, router_app_context, mock_eurmtl_channel_post, link_preview_options
+):
+    # Regression: a received LinkPreviewOptions carries aiogram Default placeholders, so a full
+    # model_dump(mode="json") raised PydanticSerializationError for every post with a link.
+    dp = router_app_context.dispatcher
+    dp.include_router(forward_router)
+    text = "Вопрос 348: О верификации по рекомендациям\nhttps://eurmtl.me/sign_tools/abc"
+
+    await dp.feed_update(
+        bot=router_app_context.bot,
+        update=make_channel_post(
+            MTLChats.MTLACouncilChannel,
+            text=text,
+            author_signature="xalvara",
+            entities=[types.MessageEntity(type="url", offset=43, length=33)],
+            link_preview_options=link_preview_options,
+        ),
+    )
+
+    assert len(mock_eurmtl_channel_post.requests) == 1
+    body = mock_eurmtl_channel_post.requests[0]["json"]
+    assert body["text"] == text
+    assert body["author_signature"] == "xalvara"
+    assert body["link_preview_options"] == link_preview_options
+    assert "poll" not in body
 
 
 @pytest.mark.asyncio

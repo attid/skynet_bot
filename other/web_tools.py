@@ -227,7 +227,9 @@ async def post_eurmtl_channel_post(payload: dict[str, Any]) -> None:
     has no per-request timeout and hides the error type.
 
     Args:
-        payload: Channel post as returned by aiogram ``Message.model_dump(mode="json")``.
+        payload: Channel post as returned by aiogram
+            ``deserialize_telegram_object_to_python(Message)``: only the fields
+            Telegram sent (a full ``model_dump`` cannot serialize aiogram ``Default`` placeholders).
 
     Raises:
         EurmtlChannelPostError: when the site rejected the post or every attempt failed.

@@ -1,6 +1,9 @@
+import datetime
+
 import pytest
 import asyncio
-from other.aiogram_tools import cmd_sleep_and_delete_task
+from aiogram import types
+from other.aiogram_tools import cmd_sleep_and_delete_task, describe_reply_dump
 from tests.fakes import FakeAsyncMethod
 
 
@@ -122,3 +125,43 @@ async def test_multi_reply_falls_back_to_plain_chunks():
     assert len(sent) >= 2
     assert all(len(chunk) <= PLAIN_MESSAGE_LIMIT for chunk in sent)
     assert sum(len(chunk) for chunk in sent) >= len(text)
+
+
+def test_describe_reply_dump_keeps_reply_with_link_preview():
+    # Regression: a replied message with a link carries aiogram Default placeholders in
+    # link_preview_options, so model_dump_json raised and the dump fell back to repr
+    # exactly when the reply contained a link.
+    reply = types.Message(
+        message_id=900,
+        date=datetime.datetime.fromtimestamp(1760000000),
+        chat=types.Chat(id=-1, type="supergroup"),
+        text="Тулза: https://eurmtl.me/sign_tools/abc",
+        link_preview_options={"url": "https://eurmtl.me/sign_tools/abc"},
+    )
+    message = types.Message(
+        message_id=901,
+        date=datetime.datetime.fromtimestamp(1760000000),
+        chat=types.Chat(id=-1, type="supergroup"),
+        text="/decode",
+        reply_to_message=reply,
+    )
+
+    dump = describe_reply_dump(message)
+
+    assert "reply_repr=" not in dump
+    assert "reply_type=Message" in dump
+    assert "link_preview_options" in dump
+    assert 'reply_dump={"message_id": 900' in dump
+    assert '"link_preview_options": {"url": "https://eurmtl.me/sign_tools/abc"}' in dump
+    assert '"poll"' not in dump
+
+
+def test_describe_reply_dump_without_reply():
+    message = types.Message(
+        message_id=901,
+        date=datetime.datetime.fromtimestamp(1760000000),
+        chat=types.Chat(id=-1, type="supergroup"),
+        text="/decode",
+    )
+
+    assert describe_reply_dump(message) == "reply=None"
