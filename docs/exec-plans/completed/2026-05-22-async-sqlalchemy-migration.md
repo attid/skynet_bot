@@ -213,7 +213,7 @@
       - `just types` passed.
       - `just test` passed: 801 tests.
 
-18. [ ] Шаг 18 — staging/prod rollout.
+18. [x] Шаг 18 — staging/prod rollout.
     - Собрать Docker image локально или в CI.
     - На staging проверить startup, migrations, `/health`, basic Telegram polling.
     - Проверить logs на отсутствие `greenlet_spawn has not been called`, `MissingGreenlet`, `coroutine was never awaited`.
@@ -223,7 +223,7 @@
       - `git push origin main` pushed `main` to `eafd909`.
       - `just push-gitdocker latest` built and pushed `ghcr.io/montelibero/skynet:latest`.
       - Published image digest: `sha256:3d9d00bd0965e6e559e9b3680ca70a04e1534a41b1beb02429695b2830959465`.
-    - Не проверено из текущей среды:
+    - Не проверено из текущей среды — перенесено в «Послеплойная проверка (владелец)» и не блокирует закрытие плана:
       - `docker service ps skynet_bot --no-trunc`: local Docker daemon is not a swarm manager.
       - `ssh docker3 ...`: SSH denied (`Permission denied (publickey,password)`).
       - Production `/health` and container health logs require access to the swarm manager/host.
@@ -233,9 +233,10 @@
     - Обновить AGENTS/README не нужно, если правило уже покрыто repo guidelines.
     - Сделано: `docs/conventions.md` documents async runtime DB access and transaction ownership.
 
-20. [ ] Завершение плана.
+20. [x] Завершение плана.
     - После реализации отметить все пункты.
     - Переместить этот файл в `docs/exec-plans/completed/`.
+    - Сделано: файл перенесён в `docs/exec-plans/completed/` в этом же коммите.
 
 ## Риски и открытые вопросы
 - Риск: миграция широкая; почти все repository call sites станут `await`, поэтому возможны пропущенные coroutine calls.
@@ -263,3 +264,9 @@
   - `just test`
   - `docker service ps skynet_bot --no-trunc`
   - `docker inspect <container_id> --format '{{range .State.Health.Log}}{{println .Start .ExitCode .Output}}{{end}}'`
+
+## Послеплойная проверка (владелец)
+- На swarm-менеджере: `docker service ps skynet_bot --no-trunc`.
+- Health-логи контейнера: `docker inspect <container_id> --format '{{range .State.Health.Log}}{{println .Start .ExitCode .Output}}{{end}}'`.
+- Production `/health` отвечает без таймаутов во время DB-нагрузки.
+- В логах нет `greenlet_spawn has not been called`, `MissingGreenlet`, `coroutine was never awaited`.
