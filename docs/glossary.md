@@ -62,3 +62,13 @@
 16. `Warning window`
 - Rolling 90-day window over a user's mute approvals in a chat.
 - Determines the next mute duration; old timestamps fall off automatically.
+
+17. `Trigger` (hashtag trigger)
+- Row of the `Triggers` Grist table (MTL-admins document): `Enabled`, `Hashtag`, `Chats`
+  (reference list of `Media` rows), `Text`.
+- Fires when a chat message text contains the hashtag (Telegram hashtag entity,
+  case-insensitive); the bot replies to that message with `Text`.
+- Has the lowest priority: it runs at the very end of `routers/last_handler.cmd_last_check`
+  and never stops the other checks. Cooldown is 60 s per chat and row.
+- `/triggers` shows an ephemeral menu (visible only to the caller) with one button per
+  hashtag of the chat; a button press sends the text to the chat as a separate message.

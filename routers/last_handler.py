@@ -744,6 +744,12 @@ async def cmd_last_check(message: Message, session: Any, bot: Bot, state: FSMCon
             chat_id=message.chat.id,
         )
 
+    # Hashtag triggers have the lowest priority: everything above already ran,
+    # and a trigger must not stop the checks of this handler.
+    trigger_service = getattr(app_context, "trigger_service", None) if app_context else None
+    if trigger_service is not None:
+        await trigger_service.handle(message)
+
 
 @router.message(ChatInOption("no_first_link"))  # точно не текс, выше остановились
 async def cmd_last_check_other(message: Message, session: Any, bot: Bot, app_context):

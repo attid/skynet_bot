@@ -54,6 +54,9 @@ class MTLGrist:
     MTL_ADMINS_AGORA_TEAM = GristTableConfig("ePz5LKsFPmhe5XCC4z7akA", "MTLA_Agora_Team")
     MTL_ADMINS_AGORA_TOPICS = GristTableConfig("ePz5LKsFPmhe5XCC4z7akA", "MTLA_Agora_Topics")
 
+    # Hashtag triggers: texts live in Triggers, chats are rows of Media referenced by Triggers.Chats
+    TRIGGERS = GristTableConfig("ePz5LKsFPmhe5XCC4z7akA", "Triggers")
+
 
 @dataclass(frozen=True)
 class AirdropConfigItem:
