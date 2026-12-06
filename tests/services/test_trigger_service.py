@@ -167,8 +167,53 @@ async def test_reload_maps_reference_list_to_chat_ids(mock_grist, grist_tables):
         assert trigger.text == "Правила чата"
         assert trigger.row_id == 1
 
+    # Media is requested only for the rows the trigger references, not the whole table
+    media_requests = [
+        request for request in mock_grist.requests if request["table"] == MTLGrist.MTL_ADMINS_MEDIA.table_name
+    ]
+    assert [request["filter"] for request in media_requests] == [{"id": [1, 2]}]
+
     # Media row without a numeric TgId is not a chat
     assert await service.list_for_chat(0) == []
+
+
+async def test_media_is_requested_only_for_referenced_rows(mock_grist, grist_tables):
+    default_media(mock_grist)
+    seed_triggers(mock_grist, [(1, {"Enabled": True, "Hashtag": "#новичкам", "Chats": ["L", 1, 3], "Text": "ок"})])
+    service = make_service()
+
+    assert await service.reload() is True
+
+    media_requests = [
+        request for request in mock_grist.requests if request["table"] == MTLGrist.MTL_ADMINS_MEDIA.table_name
+    ]
+    assert len(media_requests) == 1
+    assert media_requests[0]["filter"] == {"id": [1, 3]}  # sorted, Media 2 is not referenced
+    text = "#новичкам"
+    assert (await service.find(CHAT_ID, text, entities_for(text))).text == "ок"
+    assert await service.find(OTHER_CHAT_ID, text, entities_for(text)) is None
+
+
+async def test_without_enabled_triggers_media_is_not_requested(mock_grist, grist_tables):
+    default_media(mock_grist)
+    seed_triggers(mock_grist, [(1, {"Enabled": False, "Hashtag": "#выключен", "Chats": ["L", 1], "Text": "нет"})])
+    service = make_service()
+
+    assert await service.reload() is True
+
+    assert [(request["table"], request["method"]) for request in mock_grist.requests] == [
+        (MTLGrist.TRIGGERS.table_name, "GET")
+    ]
+    assert await service.list_for_chat(CHAT_ID) == []
+
+
+async def test_grist_service_fetch_data_passes_filter_as_filter(mock_grist, grist_tables):
+    default_media(mock_grist)
+
+    rows = await GristService().fetch_data(MTLGrist.MTL_ADMINS_MEDIA, {"id": [2]})
+
+    assert [row["id"] for row in rows] == [2]
+    assert mock_grist.requests[-1]["filter"] == {"id": [2]}
 
 
 async def test_disabled_and_invalid_rows_are_skipped(mock_grist, grist_tables):

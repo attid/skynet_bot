@@ -1,4 +1,5 @@
 import pytest
+import json
 import sys
 import os
 import socket
@@ -464,8 +465,17 @@ async def mock_grist(grist_server_config):
     @routes.get("/api/docs/{doc_id}/tables/{table_id}/records")
     async def get_records(request):
         table_id = request.match_info["table_id"]
-        state.requests.append({"table": table_id, "method": "GET"})
+        # Grist filters by column values, row id included: filter={"id": [1, 2], "TgId": [-1001]}
+        raw_filter = request.query.get("filter")
+        column_filter = json.loads(raw_filter) if raw_filter else None
+        state.requests.append({"table": table_id, "method": "GET", "filter": column_filter})
         records = state.records.get(table_id, [])
+        for column, values in (column_filter or {}).items():
+            records = [
+                record
+                for record in records
+                if (record["id"] if column == "id" else record.get("fields", {}).get(column)) in values
+            ]
         return web.json_response({"records": records})
 
     @routes.post("/api/docs/{doc_id}/tables/{table_id}/records")

@@ -110,8 +110,9 @@ def add_triggers(mock_grist, start_id: int, count: int) -> None:
     )
 
 
-def ephemeral_callback_update(data: str, ephemeral_message_id: int | None = 77) -> types.Update:
-    """Callback query coming from an ephemeral message (message_id is 0 for those)."""
+def ephemeral_callback_update(data: str, ephemeral_message_id: int | None = 77, message_id: int = 0) -> types.Update:
+    """Callback query from the menu: an ephemeral message (message_id is 0 for those)
+    or the public fallback menu sent as a regular message."""
     return types.Update(
         update_id=1,
         callback_query=types.CallbackQuery(
@@ -119,7 +120,7 @@ def ephemeral_callback_update(data: str, ephemeral_message_id: int | None = 77) 
             from_user=types.User(id=USER_ID, is_bot=False, first_name="User"),
             chat_instance="ci1",
             message=types.Message(
-                message_id=0,
+                message_id=message_id,
                 date=datetime.datetime.now(),
                 chat=types.Chat(id=CHAT_ID, type="supergroup", title="Chat"),
                 ephemeral_message_id=ephemeral_message_id,
@@ -193,12 +194,12 @@ async def test_menu_without_triggers_in_chat(mock_telegram, trigger_context):
 # --- menu callbacks ---
 
 
-async def test_menu_button_sends_public_message(mock_telegram, trigger_context):
+async def test_menu_click_sends_public_message_and_removes_ephemeral_menu(mock_telegram, trigger_context):
     dp = trigger_context.dispatcher
     dp.callback_query.middleware(RouterTestMiddleware(trigger_context))
     dp.include_router(triggers_router)
 
-    update = create_callback_update(USER_ID, TriggerCallbackData(chat_id=CHAT_ID, row_id=1).pack(), message_id=11)
+    update = ephemeral_callback_update(TriggerCallbackData(chat_id=CHAT_ID, row_id=1).pack())
     await dp.feed_update(bot=trigger_context.bot, update=update)
 
     assert len(requests_of(mock_telegram, "answerCallbackQuery")) == 1
@@ -209,6 +210,36 @@ async def test_menu_button_sends_public_message(mock_telegram, trigger_context):
     assert str(sent[0]["data"]["chat_id"]) == str(CHAT_ID)
     assert not sent[0]["data"].get("ephemeral_message_parameters")
     assert not sent[0]["data"].get("reply_parameters")
+
+    # The menu is gone once the text is out
+    removed = requests_of(mock_telegram, "deleteEphemeralMessage")
+    assert len(removed) == 1
+    data = removed[0]["data"]
+    assert str(data["chat_id"]) == str(CHAT_ID)
+    assert str(data["receiver_user_id"]) == str(USER_ID)
+    assert str(data["ephemeral_message_id"]) == "77"
+    assert requests_of(mock_telegram, "deleteMessage") == []
+
+
+async def test_menu_click_on_public_fallback_menu_removes_it_as_a_message(mock_telegram, trigger_context):
+    dp = trigger_context.dispatcher
+    dp.callback_query.middleware(RouterTestMiddleware(trigger_context))
+    dp.include_router(triggers_router)
+
+    update = ephemeral_callback_update(
+        TriggerCallbackData(chat_id=CHAT_ID, row_id=1).pack(), ephemeral_message_id=None, message_id=11
+    )
+    await dp.feed_update(bot=trigger_context.bot, update=update)
+
+    sent = requests_of(mock_telegram, "sendMessage")
+    assert len(sent) == 1
+    assert sent[0]["data"]["text"] == "Правила чата"
+
+    deleted = requests_of(mock_telegram, "deleteMessage")
+    assert len(deleted) == 1
+    assert str(deleted[0]["data"]["chat_id"]) == str(CHAT_ID)
+    assert str(deleted[0]["data"]["message_id"]) == "11"
+    assert requests_of(mock_telegram, "deleteEphemeralMessage") == []
 
 
 async def test_menu_button_of_multi_hashtag_trigger_sends_its_text(mock_telegram, trigger_context):
@@ -248,6 +279,9 @@ async def test_menu_button_of_deleted_row_answers_alert(mock_telegram, trigger_c
     assert len(answers) == 1
     assert str(answers[0]["data"].get("show_alert")).lower() == "true"
     assert requests_of(mock_telegram, "sendMessage") == []
+    # Nothing was sent, so the menu stays for another try
+    assert requests_of(mock_telegram, "deleteEphemeralMessage") == []
+    assert requests_of(mock_telegram, "deleteMessage") == []
 
 
 # --- menu pagination ---

@@ -4,8 +4,10 @@ The menu is an ephemeral Bot API message (visible only to the caller, like the
 ``/ban`` confirmation), the command message itself is deleted so nobody can
 re-open it. A button press sends the trigger text to the chat as a separate
 public message: a reply to an ephemeral message would have to be ephemeral too.
+Once the text is sent, the menu is removed.
 """
 
+from contextlib import suppress
 from typing import Any, cast
 
 from aiogram import Bot, F, Router
@@ -17,6 +19,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from loguru import logger
 
 from services.app_context import AppContext
+from services.command_registry_service import update_command_info
 from services.trigger_service import TELEGRAM_MESSAGE_LIMIT, Trigger
 
 router = Router()
@@ -85,6 +88,7 @@ def build_menu(chat_id: int, triggers: list[Trigger], page: int = 0) -> InlineKe
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+@update_command_info("/triggers", "Меню хештег-триггеров чата (видно только вызвавшему)")
 @router.message(Command(commands=["triggers"]), F.chat.type != ChatType.PRIVATE)
 async def cmd_triggers(message: Message, app_context: AppContext) -> None:
     """Show the trigger menu only to the caller and remove the command message."""
@@ -99,6 +103,25 @@ async def cmd_triggers(message: Message, app_context: AppContext) -> None:
         message.from_user.id if message.from_user else None,
         len(triggers),
     )
+
+
+async def dismiss_menu(query: CallbackQuery, bot: Bot) -> None:
+    """Hide the menu after a button press.
+
+    An ephemeral menu is deleted by its id; the public fallback (anonymous admins,
+    channels) is deleted as a regular message. A menu that is already gone is fine.
+    """
+    message = query.message
+    if message is None:
+        return
+    ephemeral_message_id = getattr(message, "ephemeral_message_id", None)
+    with suppress(TelegramAPIError):
+        if ephemeral_message_id is not None and query.from_user is not None:
+            await bot.delete_ephemeral_message(
+                chat_id=message.chat.id, receiver_user_id=query.from_user.id, ephemeral_message_id=ephemeral_message_id
+            )
+        elif message.message_id:
+            await bot.delete_message(chat_id=message.chat.id, message_id=message.message_id)
 
 
 @router.callback_query(TriggerCallbackData.filter())
@@ -125,6 +148,7 @@ async def cq_trigger(
         )
         return
 
+    await dismiss_menu(query, bot)
     logger.info(
         "triggers menu sent chat_id={} user_id={} hashtag={} row_id={}",
         callback_data.chat_id,

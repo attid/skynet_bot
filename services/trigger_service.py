@@ -149,10 +149,17 @@ class TriggerService:
     # --- loading ---
 
     async def reload(self) -> bool:
-        """Reload triggers from Grist. Keeps the cached triggers when Grist fails."""
+        """Reload triggers from Grist. Keeps the cached triggers when Grist fails.
+
+        ``Media`` holds hundreds of rows (not only Telegram), so it is requested only
+        for the rows the enabled triggers reference; without references it is not requested at all.
+        """
         try:
-            media_rows = await self._grist.fetch_data(MTLGrist.MTL_ADMINS_MEDIA)
             trigger_rows = await self._grist.fetch_data(MTLGrist.TRIGGERS)
+            media_ids = sorted(
+                {media_id for row in trigger_rows if row.get("Enabled") for media_id in reference_ids(row.get("Chats"))}
+            )
+            media_rows = await self._grist.fetch_data(MTLGrist.MTL_ADMINS_MEDIA, {"id": media_ids}) if media_ids else []
         except Exception as exc:
             logger.warning(f"triggers: failed to load from Grist, keeping cached triggers: {exc}")
             return False
@@ -178,16 +185,13 @@ class TriggerService:
 
     @staticmethod
     def _parse_media(rows: list[dict[str, Any]]) -> dict[int, int]:
-        """Map ``Media`` row id -> Telegram chat id (``TgId``)."""
+        """Map ``Media`` row id -> Telegram chat id (``TgId``); rows without a numeric ``TgId`` are dropped."""
         chats: dict[int, int] = {}
         for row in rows:
             row_id = _int_or_none(row.get("id"))
-            if row_id is None:
-                continue
             chat_id = _int_or_none(row.get("TgId"))
-            if chat_id is None:
-                logger.debug(f"triggers: Media row {row_id} has no numeric TgId, skipped")
-                continue
+            if row_id is None or chat_id is None:
+                continue  # not a Telegram chat
             chats[row_id] = chat_id
         return chats
 

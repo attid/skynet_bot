@@ -44,7 +44,7 @@ class GristService:
     async def fetch_data(self, table, filter_dict=None):
         from other.grist_tools import grist_manager
 
-        return await grist_manager.fetch_data(table, filter_dict)
+        return await grist_manager.fetch_data(table, filter_dict=filter_dict)
 
 
 class GSpreadService:
