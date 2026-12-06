@@ -18,6 +18,7 @@ from services.trigger_service import (
     extract_hashtags,
     normalize_hashtag,
     reference_ids,
+    split_hashtags,
 )
 from tests.conftest import get_free_port
 
@@ -118,6 +119,15 @@ def test_normalize_hashtag():
     assert normalize_hashtag(None) == ""
 
 
+def test_split_hashtags_accepts_space_and_comma_separated_values():
+    assert split_hashtags("#новичкам #новичок #новым") == ["#новичкам", "#новичок", "#новым"]
+    assert split_hashtags("#новичкам, #новичок;#новым") == ["#новичкам", "#новичок", "#новым"]
+    assert split_hashtags("  #один  ") == ["#один"]
+    assert split_hashtags(" , ; ") == []
+    assert split_hashtags("") == []
+    assert split_hashtags(None) == []
+
+
 def test_reference_ids_accepts_grist_formats():
     assert reference_ids(["L", 1, 2]) == [1, 2]
     assert reference_ids([3, 4]) == [3, 4]
@@ -171,6 +181,7 @@ async def test_disabled_and_invalid_rows_are_skipped(mock_grist, grist_tables):
             (3, {"Enabled": True, "Hashtag": "#неттекста", "Chats": ["L", 1], "Text": ""}),
             (4, {"Enabled": True, "Hashtag": "#нетчата", "Chats": ["L", 3], "Text": "чат без TgId"}),
             (5, {"Enabled": True, "Hashtag": "#рабочий", "Chats": ["L", 1], "Text": "ок"}),
+            (6, {"Enabled": True, "Hashtag": " , ;", "Chats": ["L", 1], "Text": "только разделители"}),
         ],
     )
     service = make_service()
@@ -218,21 +229,49 @@ async def test_find_returns_first_row_and_only_for_its_chats(mock_grist, grist_t
     assert await service.find(-9999, text, entities_for(text)) is None
 
 
-async def test_list_for_chat_deduplicates_hashtags(mock_grist, grist_tables):
+async def test_find_matches_any_hashtag_of_a_trigger(mock_grist, grist_tables):
+    default_media(mock_grist)
+    seed_triggers(
+        mock_grist,
+        [(1, {"Enabled": True, "Hashtag": "#новичкам #Новичок, #новым", "Chats": ["L", 1], "Text": "Правила"})],
+    )
+    service = make_service()
+
+    for text in ("#новичкам", "Всем #НоВиЧок", "вопрос #новым"):
+        trigger = await service.find(CHAT_ID, text, entities_for(text))
+        assert trigger is not None
+        assert (trigger.row_id, trigger.text) == (1, "Правила")
+        assert trigger.keys == {"новичкам", "новичок", "новым"}
+        # One spelling per key, in the order written
+        assert trigger.hashtags == ("#новичкам", "#Новичок", "#новым")
+        assert trigger.hashtag == "#новичкам #Новичок #новым"
+
+    # Look-alikes and other chats still do not match
+    assert await service.find(CHAT_ID, "#новичок2", entities_for("#новичок2")) is None
+    assert await service.find(OTHER_CHAT_ID, "#новичкам", entities_for("#новичкам")) is None
+
+
+async def test_list_for_chat_shows_one_button_per_trigger(mock_grist, grist_tables):
     default_media(mock_grist)
     seed_triggers(
         mock_grist,
         [
             (1, {"Enabled": True, "Hashtag": "#новичкам", "Chats": ["L", 1], "Text": "первый"}),
-            (2, {"Enabled": True, "Hashtag": "#Новичкам", "Chats": ["L", 1], "Text": "второй"}),
+            (2, {"Enabled": True, "Hashtag": "#новичкам #помощь", "Chats": ["L", 1], "Text": "второй"}),
             (3, {"Enabled": True, "Hashtag": "#соседи", "Chats": ["L", 1], "Text": "третий"}),
         ],
     )
     service = make_service()
 
+    # Rows sharing a hashtag keep their own buttons; only the first one auto-answers
     triggers = await service.list_for_chat(CHAT_ID)
-    assert [trigger.row_id for trigger in triggers] == [1, 3]
-    # The menu shows one button per hashtag, but every row stays addressable by id
+    assert [(trigger.row_id, trigger.hashtag) for trigger in triggers] == [
+        (1, "#новичкам"),
+        (2, "#новичкам #помощь"),
+        (3, "#соседи"),
+    ]
+    text = "#помощь"
+    assert (await service.find(CHAT_ID, text, entities_for(text))).text == "второй"
     assert (await service.get_for_chat(CHAT_ID, 2)).text == "второй"
     assert await service.get_for_chat(CHAT_ID, 99) is None
 

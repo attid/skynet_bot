@@ -1,9 +1,9 @@
 """Hashtag triggers stored in Grist.
 
-A trigger fires when a chat message contains a configured hashtag (``#новичкам``
-and friends). Triggers and their texts live in the ``Triggers`` table of the
-MTL-admins Grist document; the chats they work in are the rows of the ``Media``
-table referenced by the ``Chats`` reference list.
+A trigger fires when a chat message contains any of its hashtags (``#новичкам``
+and friends; a row may hold several, space or comma separated). Triggers and their
+texts live in the ``Triggers`` table of the MTL-admins Grist document; the chats they
+work in are the rows of the ``Media`` table referenced by the ``Chats`` reference list.
 
 The service keeps an in-memory cache with a short TTL because Grist is cheap but
 still an HTTP call on a hot path. A failed reload never drops the cached
@@ -12,6 +12,7 @@ triggers: the bot keeps answering with the last known good data.
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Protocol
@@ -41,10 +42,15 @@ class Trigger:
     """One enabled row of the ``Triggers`` table."""
 
     row_id: int
-    hashtag: str  # as written in Grist, shown in the /triggers menu
-    key: str  # normalized hashtag used for matching
+    hashtags: tuple[str, ...]  # as written in Grist, one spelling per normalized key
+    keys: frozenset[str]  # normalized hashtags used for matching
     chat_ids: frozenset[int]
     text: str
+
+    @property
+    def hashtag(self) -> str:
+        """Hashtags as shown in the /triggers menu: all of them, space separated."""
+        return " ".join(self.hashtags)
 
 
 def normalize_hashtag(value: Any) -> str:
@@ -52,6 +58,13 @@ def normalize_hashtag(value: Any) -> str:
     if value is None:
         return ""
     return str(value).strip().lstrip("#").casefold()
+
+
+def split_hashtags(value: Any) -> list[str]:
+    """Hashtags stored in one Grist cell, space or comma separated: ``#новичкам #новичок``."""
+    if value is None:
+        return []
+    return [tag for tag in re.split(r"[\s,;]+", str(value).strip()) if tag]
 
 
 def _int_or_none(value: Any) -> int | None:
@@ -190,10 +203,13 @@ class TriggerService:
             if not row.get("Enabled"):
                 logger.debug(f"triggers: row {row_id} is disabled, skipped")
                 continue
-            hashtag = str(row.get("Hashtag") or "").strip()
-            key = normalize_hashtag(hashtag)
+            spellings: dict[str, str] = {}
+            for tag in split_hashtags(row.get("Hashtag")):
+                key = normalize_hashtag(tag)
+                if key:
+                    spellings.setdefault(key, tag)
             text = str(row.get("Text") or "").strip()
-            if not key or not text:
+            if not spellings or not text:
                 logger.warning(f"triggers: skipping row {row_id} without Hashtag or Text")
                 continue
 
@@ -208,7 +224,15 @@ class TriggerService:
                 logger.warning(f"triggers: skipping row {row_id} without usable chats")
                 continue
 
-            triggers.append(Trigger(row_id=row_id, hashtag=hashtag, key=key, chat_ids=frozenset(chat_ids), text=text))
+            triggers.append(
+                Trigger(
+                    row_id=row_id,
+                    hashtags=tuple(spellings.values()),
+                    keys=frozenset(spellings),
+                    chat_ids=frozenset(chat_ids),
+                    text=text,
+                )
+            )
 
         triggers.sort(key=lambda trigger: trigger.row_id)
         return triggers
@@ -216,27 +240,20 @@ class TriggerService:
     # --- lookups ---
 
     async def find(self, chat_id: int, text: str | None, entities: list[MessageEntity] | None) -> Trigger | None:
-        """First trigger (by row id) whose hashtag is present in the message text."""
+        """First trigger (by row id) with a hashtag present in the message text."""
         keys = extract_hashtags(text, entities)
         if not keys:
             return None
         await self.ensure_fresh()
         for trigger in self._by_chat.get(chat_id, ()):
-            if trigger.key in keys:
+            if keys & trigger.keys:
                 return trigger
         return None
 
     async def list_for_chat(self, chat_id: int) -> list[Trigger]:
-        """Triggers of the chat, one per hashtag, in row order (for the /triggers menu)."""
+        """Triggers of the chat in row order, one /triggers menu button per trigger."""
         await self.ensure_fresh()
-        result: list[Trigger] = []
-        seen: set[str] = set()
-        for trigger in self._by_chat.get(chat_id, ()):
-            if trigger.key in seen:
-                continue
-            seen.add(trigger.key)
-            result.append(trigger)
-        return result
+        return list(self._by_chat.get(chat_id, ()))
 
     async def get_for_chat(self, chat_id: int, row_id: int) -> Trigger | None:
         """Trigger of the chat by its Grist row id (for menu callbacks)."""

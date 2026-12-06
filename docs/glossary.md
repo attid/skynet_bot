@@ -65,10 +65,12 @@
 
 17. `Trigger` (hashtag trigger)
 - Row of the `Triggers` Grist table (MTL-admins document): `Enabled`, `Hashtag`, `Chats`
-  (reference list of `Media` rows), `Text`.
-- Fires when a chat message text contains the hashtag (Telegram hashtag entity,
+  (reference list of `Media` rows), `Text`. `Hashtag` may hold several tags, space or
+  comma separated (`#новичкам #новичок #новым`) — they all answer with the same `Text`.
+- Fires when a chat message text contains any of its hashtags (Telegram hashtag entity,
   case-insensitive); the bot replies to that message with `Text`.
 - Has the lowest priority: it runs at the very end of `routers/last_handler.cmd_last_check`
   and never stops the other checks. Cooldown is 60 s per chat and row.
 - `/triggers` shows an ephemeral menu (visible only to the caller) with one button per
-  hashtag of the chat; a button press sends the text to the chat as a separate message.
+  trigger of the chat, labelled with its hashtags; a button press sends the text to the
+  chat as a separate message.

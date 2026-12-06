@@ -29,6 +29,8 @@ STALE_MENU_TEXT = "Меню устарело, вызовите /triggers зан�
 #: Hashtag buttons per menu page. Telegram silently drops anything over 12 buttons
 #: in a row and over 300 in a keyboard, so long lists are paged.
 PAGE_SIZE = 10
+#: Bot API limit for an inline button label.
+BUTTON_TEXT_LIMIT = 64
 
 
 class TriggerCallbackData(CallbackData, prefix="trg"):
@@ -41,6 +43,12 @@ class TriggerPageCallbackData(CallbackData, prefix="trgp"):
     page: int
 
 
+def button_label(trigger: Trigger) -> str:
+    """All hashtags of the trigger, or the first one when they do not fit the button."""
+    label = trigger.hashtag
+    return label if len(label) <= BUTTON_TEXT_LIMIT else trigger.hashtags[0]
+
+
 def build_menu(chat_id: int, triggers: list[Trigger], page: int = 0) -> InlineKeyboardMarkup | None:
     """One button per hashtag plus back/forward navigation when there are several pages."""
     if not triggers:
@@ -51,7 +59,7 @@ def build_menu(chat_id: int, triggers: list[Trigger], page: int = 0) -> InlineKe
     rows = [
         [
             InlineKeyboardButton(
-                text=trigger.hashtag,
+                text=button_label(trigger),
                 callback_data=TriggerCallbackData(chat_id=chat_id, row_id=trigger.row_id).pack(),
             )
         ]

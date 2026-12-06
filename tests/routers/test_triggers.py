@@ -14,10 +14,10 @@ from aiogram import types
 import routers.last_handler as last_handler
 from other.grist_tools import MTLGrist
 from routers.last_handler import router as last_router
-from routers.triggers import EMPTY_TEXT, MENU_TEXT, TriggerCallbackData, TriggerPageCallbackData
+from routers.triggers import EMPTY_TEXT, MENU_TEXT, TriggerCallbackData, TriggerPageCallbackData, button_label
 from routers.triggers import router as triggers_router
 from services.external_services import GristService
-from services.trigger_service import TriggerService
+from services.trigger_service import Trigger, TriggerService
 from shared.domain.user import SpamStatus
 from tests.conftest import RouterTestMiddleware, create_callback_update
 from tests.fakes import FakeAsyncMethod, FakeSession
@@ -59,6 +59,7 @@ def trigger_context(monkeypatch, grist_server_config, mock_grist, router_app_con
         [
             {"id": 1, "fields": {"Enabled": True, "Hashtag": "#новичкам", "Chats": ["L", 1], "Text": "Правила чата"}},
             {"id": 2, "fields": {"Enabled": True, "Hashtag": "#соседи", "Chats": ["L", 1], "Text": "Соседи"}},
+            {"id": 3, "fields": {"Enabled": True, "Hashtag": "#помощь #help", "Chats": ["L", 1], "Text": "Помощь"}},
         ],
     )
 
@@ -146,7 +147,7 @@ async def test_menu_is_ephemeral_and_command_is_deleted(mock_telegram, trigger_c
 
     markup = parse(data, "reply_markup")
     labels = [button["text"] for row in markup["inline_keyboard"] for button in row]
-    assert labels == ["#новичкам", "#соседи"]
+    assert labels == ["#новичкам", "#соседи", "#помощь #help"]
 
     deleted = requests_of(mock_telegram, "deleteMessage")
     assert len(deleted) == 1
@@ -210,6 +211,31 @@ async def test_menu_button_sends_public_message(mock_telegram, trigger_context):
     assert not sent[0]["data"].get("reply_parameters")
 
 
+async def test_menu_button_of_multi_hashtag_trigger_sends_its_text(mock_telegram, trigger_context):
+    dp = trigger_context.dispatcher
+    dp.callback_query.middleware(RouterTestMiddleware(trigger_context))
+    dp.include_router(triggers_router)
+
+    update = create_callback_update(USER_ID, TriggerCallbackData(chat_id=CHAT_ID, row_id=3).pack(), message_id=11)
+    await dp.feed_update(bot=trigger_context.bot, update=update)
+
+    sent = requests_of(mock_telegram, "sendMessage")
+    assert len(sent) == 1
+    assert sent[0]["data"]["text"] == "Помощь"
+    assert str(sent[0]["data"]["chat_id"]) == str(CHAT_ID)
+
+
+def test_button_label_shows_all_hashtags_or_the_first_one_when_too_long():
+    short = Trigger(
+        row_id=1, hashtags=("#помощь", "#help"), keys=frozenset({"помощь", "help"}), chat_ids=frozenset(), text=""
+    )
+    assert button_label(short) == "#помощь #help"
+
+    long_tags = ("#" + "а" * 39, "#" + "б" * 39)  # 40 + 1 + 40 > 64
+    long = Trigger(row_id=2, hashtags=long_tags, keys=frozenset(), chat_ids=frozenset(), text="")
+    assert button_label(long) == long_tags[0]
+
+
 async def test_menu_button_of_deleted_row_answers_alert(mock_telegram, trigger_context):
     dp = trigger_context.dispatcher
     dp.callback_query.middleware(RouterTestMiddleware(trigger_context))
@@ -228,7 +254,7 @@ async def test_menu_button_of_deleted_row_answers_alert(mock_telegram, trigger_c
 
 
 async def test_menu_is_paged_and_page_button_edits_the_ephemeral_menu(mock_telegram, mock_grist, trigger_context):
-    add_triggers(mock_grist, 3, 13)  # 15 triggers in total -> two pages
+    add_triggers(mock_grist, 4, 12)  # 15 triggers in total -> two pages
     dp = trigger_context.dispatcher
     dp.message.middleware(RouterTestMiddleware(trigger_context))
     dp.callback_query.middleware(RouterTestMiddleware(trigger_context))
@@ -240,7 +266,8 @@ async def test_menu_is_paged_and_page_button_edits_the_ephemeral_menu(mock_teleg
     assert [button["text"] for row in markup["inline_keyboard"] for button in row] == [
         "#новичкам",
         "#соседи",
-        *[f"#триггер{row_id}" for row_id in range(3, 11)],
+        "#помощь #help",
+        *[f"#триггер{row_id}" for row_id in range(4, 11)],
         "Вперёд ▶",
     ]
 
@@ -264,7 +291,7 @@ async def test_menu_is_paged_and_page_button_edits_the_ephemeral_menu(mock_teleg
 
 
 async def test_page_button_without_ephemeral_message_answers_alert(mock_telegram, mock_grist, trigger_context):
-    add_triggers(mock_grist, 3, 13)
+    add_triggers(mock_grist, 4, 12)
     dp = trigger_context.dispatcher
     dp.callback_query.middleware(RouterTestMiddleware(trigger_context))
     dp.include_router(triggers_router)
@@ -330,3 +357,26 @@ async def test_message_without_trigger_hashtag_is_not_answered(mock_telegram, tr
     )
 
     assert requests_of(mock_telegram, "sendMessage") == []
+
+
+async def test_hashtag_trigger_matches_any_of_its_hashtags(mock_telegram, trigger_context):
+    ctx = trigger_context
+    ctx.spam_status_service.set_status(USER_ID, SpamStatus.GOOD)
+
+    text = "привет #help"
+    message = group_message_update(
+        text, entities=[types.MessageEntity(type="hashtag", offset=7, length=len("#help"))]
+    ).message
+    message.as_(ctx.bot)
+
+    await last_handler.cmd_last_check(
+        message=message,
+        session=FakeSession(),
+        bot=ctx.bot,
+        state=ctx.dispatcher.fsm.get_context(bot=ctx.bot, chat_id=CHAT_ID, user_id=USER_ID),
+        app_context=ctx,
+    )
+
+    sent = requests_of(mock_telegram, "sendMessage")
+    assert len(sent) == 1
+    assert sent[0]["data"]["text"] == "Помощь"
