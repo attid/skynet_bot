@@ -1,3 +1,5 @@
+import re
+
 from aiogram import F, Bot, Router
 from aiogram.enums import ChatType, ParseMode, ChatAction
 from aiogram.utils.text_decorations import html_decoration
@@ -29,6 +31,34 @@ from services.skyuser import SkyUser
 router = Router()
 
 my_talk_message = []
+
+MAX_SOURCES_IN_REPLY = 3
+_MARKDOWN_SPECIAL = re.compile(r"([_*\[`])")
+_INLINE_LINK = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
+
+
+def _escape_markdown(value: str) -> str:
+    """Escape the characters that break the legacy Markdown in a plain text line."""
+    return _MARKDOWN_SPECIAL.sub(r"\\\1", value)
+
+
+def _reply_text(answer: str, markdown: bool) -> str:
+    """The answer followed by the pages the model cited; escaped when it goes out in Markdown.
+
+    With cited pages the inline links go away: legacy Markdown breaks on urls with special
+    characters, and the list below already carries every url.
+    """
+    sources = getattr(answer, "sources", None) or []
+    text = _INLINE_LINK.sub(r"\1", str(answer)) if sources else str(answer)
+    if not sources:
+        return text
+    escape = _escape_markdown if markdown else lambda value: value
+    lines = [text, "", "Источники:"]
+    lines += [
+        f"{number}. {escape(str(source['title']))} — {escape(source['url'])}"
+        for number, source in enumerate(sources[:MAX_SOURCES_IN_REPLY], 1)
+    ]
+    return "\n".join(lines)
 
 
 def _is_skynet_img_user(username: str | None, app_context: AppContext) -> bool:
@@ -104,9 +134,9 @@ async def cmd_last_check_reply_to_bot(message: Message, app_context: AppContext)
         )
 
         try:
-            msg = await message.reply(answer, parse_mode=ParseMode.MARKDOWN)
+            msg = await message.reply(_reply_text(answer, markdown=True), parse_mode=ParseMode.MARKDOWN)
         except Exception:
-            msg = await message.reply(answer)
+            msg = await message.reply(_reply_text(answer, markdown=False))
         my_talk_message.append(f"{msg.message_id}*{msg.chat.id}")
         await ai_service.tag_answer(getattr(answer, "answer_key", None), msg.message_id)
 
@@ -352,12 +382,14 @@ async def cmd_last_check_p(message: Message, session: AsyncSession, bot: Bot, ap
     if answer is None:
         answer = "=( connection error, retry again )="
     try:
-        msg = await message.reply(answer, parse_mode=ParseMode.MARKDOWN)
+        msg = await message.reply(_reply_text(answer, markdown=True), parse_mode=ParseMode.MARKDOWN)
     except TelegramBadRequest:
         try:
-            msg = await message.reply(html_decoration.quote(answer), parse_mode=ParseMode.HTML)
+            msg = await message.reply(
+                html_decoration.quote(_reply_text(answer, markdown=False)), parse_mode=ParseMode.HTML
+            )
         except TelegramBadRequest:
-            msg = await message.reply(html_decoration.quote(answer))
+            msg = await message.reply(html_decoration.quote(_reply_text(answer, markdown=False)))
     if message.chat.type != ChatType.PRIVATE:
         # на случай вызова из /skynet
         my_talk_message.append(f"{msg.message_id}*{msg.chat.id}")

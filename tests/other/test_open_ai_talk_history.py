@@ -13,7 +13,7 @@ import other.open_ai_tools as open_ai_tools
 from other.talk_context import SEPARATOR, TalkContext
 
 CHAT_ID = 456
-REPLY = TalkContext(author="Ancaro", reply_message_id=115, reply_text="Последний ответ", reply_author="Скайнет")
+SEARCH_BODY = {"tools": [open_ai_tools.WEB_SEARCH_TOOL]}
 
 
 class FakeRedis:
@@ -71,6 +71,12 @@ class FakeDatetime(datetime.datetime):
         return cls.current
 
 
+def _cited(text: str, *pages: tuple[str, str]) -> SimpleNamespace:
+    """A chat completion response whose message cites ``pages`` (title, url)."""
+    annotations = [SimpleNamespace(url_citation=SimpleNamespace(title=title, url=url)) for title, url in pages]
+    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text, annotations=annotations))])
+
+
 class FakeClient:
     """OpenAI client double: ``create`` raises or answers according to the given outcomes."""
 
@@ -79,12 +85,16 @@ class FakeClient:
         self._outcomes = list(outcomes)
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
-    async def _create(self, model, messages, extra_headers):
-        self.calls.append({"model": model, "messages": messages, "extra_headers": extra_headers})
+    async def _create(self, model, messages, extra_headers, extra_body=None):
+        self.calls.append(
+            {"model": model, "messages": messages, "extra_headers": extra_headers, "extra_body": extra_body}
+        )
         outcome = self._outcomes.pop(0)
         if isinstance(outcome, BaseException):
             raise outcome
-        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=outcome))])
+        if isinstance(outcome, str):
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=outcome))])
+        return outcome
 
 
 def _connection_error() -> openai.APIConnectionError:
@@ -107,20 +117,19 @@ def fake_redis(monkeypatch):
 
 @pytest.fixture
 def model_calls(monkeypatch):
+    """Replaces the model with a stub and records what the dialogue sends to it."""
     calls = []
 
-    async def fake_model(msg=None, msg_data=None, user_name=None, gpt_maxi=False, googleit=False):
-        calls.append({"msg": msg, "msg_data": msg_data, "gpt_maxi": gpt_maxi, "googleit": googleit})
-        return "Ответ модели"
+    async def fake_model(model, messages, extra_body=None):
+        calls.append({"model": model, "messages": messages, "extra_body": extra_body})
+        return "Ответ модели", []
 
-    monkeypatch.setattr(open_ai_tools, "talk_open_ai_async", fake_model)
+    monkeypatch.setattr(open_ai_tools, "_chat_completion", fake_model)
     return calls
 
 
 def _last_user_text(call: dict) -> str:
-    if call["msg"] is not None:
-        return call["msg"]
-    return call["msg_data"][-1]["content"]
+    return call["messages"][-1]["content"]
 
 
 def test_history_limits():
@@ -138,7 +147,7 @@ async def test_reply_to_the_latest_answer_is_not_inlined(fake_redis, model_calls
 
     assert _last_user_text(model_calls[0]) == "объясни подробнее"
     # Only role and content are sent, stored message ids never reach the model
-    assert model_calls[0]["msg_data"][1:] == [
+    assert model_calls[0]["messages"][1:] == [
         {"role": "user", "content": "первый вопрос"},
         {"role": "assistant", "content": "Последний ответ"},
         {"role": "user", "content": "объясни подробнее"},
@@ -203,8 +212,8 @@ async def test_history_is_labelled_with_time_and_author(fake_redis, model_calls)
     await open_ai_tools.talk(CHAT_ID, "ещё", context=TalkContext(author="Bob"))
 
     first, second = model_calls
-    assert first["msg_data"][1:] == [{"role": "user", "content": "[08.12 12:00] Ancaro: вопрос"}]
-    assert second["msg_data"][1:] == [
+    assert first["messages"][1:] == [{"role": "user", "content": "[08.12 12:00] Ancaro: вопрос"}]
+    assert second["messages"][1:] == [
         {"role": "user", "content": "[08.12 12:00] Ancaro: вопрос"},
         {"role": "assistant", "content": "[08.12 12:00] Скайнет: Ответ модели"},
         {"role": "user", "content": "[08.12 12:00] Bob: ещё"},
@@ -218,7 +227,7 @@ async def test_records_without_time_and_author_stay_unlabelled(fake_redis, model
 
     await open_ai_tools.talk(CHAT_ID, "объясни", context=context)
 
-    assert [message["content"] for message in model_calls[0]["msg_data"][1:]] == [
+    assert [message["content"] for message in model_calls[0]["messages"][1:]] == [
         "Старая запись",
         "[08.12 12:00] Ancaro: объясни",
     ]
@@ -228,7 +237,7 @@ async def test_records_without_time_and_author_stay_unlabelled(fake_redis, model
 async def test_system_prompt_carries_the_current_date(fake_redis, model_calls):
     await open_ai_tools.talk(CHAT_ID, "какой сегодня день?")
 
-    system = model_calls[0]["msg_data"][0]
+    system = model_calls[0]["messages"][0]
     assert system["role"] == "system"
     assert "Сегодня 08.12.2026, вторник, сейчас 12:00 (время сервера бота)." in system["content"]
 
@@ -241,10 +250,45 @@ async def test_gpt_maxi_mode_keeps_no_history_and_inlines_the_reply(fake_redis, 
     await open_ai_tools.talk(CHAT_ID, "объясни", gpt_maxi=True, context=context)
 
     call = model_calls[0]
-    assert call["gpt_maxi"] is True
-    assert call["msg_data"] is None
-    assert "Сегодня 08.12.2026" in call["msg"]
-    assert "Старый ответ" in call["msg"]
+    assert call["model"] == open_ai_tools.TALK_MAXI_MODEL
+    assert len(call["messages"]) == 1
+    assert "Сегодня 08.12.2026" in call["messages"][0]["content"]
+    assert "Старый ответ" in call["messages"][0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_web_search_is_switched_on_for_every_turn(fake_redis, model_calls):
+    """The model decides whether to search: the server tool travels with each dialogue request."""
+    await open_ai_tools.talk(CHAT_ID, "какой курс евро?")
+    await open_ai_tools.talk(CHAT_ID, "а сейчас?", gpt_maxi=True)
+
+    first, second = model_calls
+    assert first["model"] == open_ai_tools.TALK_MODEL
+    assert first["extra_body"] == SEARCH_BODY
+    assert second["model"] == open_ai_tools.TALK_MAXI_MODEL
+    assert second["extra_body"] == SEARCH_BODY
+
+
+@pytest.mark.asyncio
+async def test_web_search_only_on_request_when_switched_off(fake_redis, model_calls, monkeypatch):
+    monkeypatch.setattr(open_ai_tools, "WEB_SEARCH_ON_EVERY_TURN", False)
+
+    await open_ai_tools.talk(CHAT_ID, "какой курс евро?")
+    await open_ai_tools.talk(CHAT_ID, "загугли курс евро", googleit=True)
+
+    plain, asked = model_calls
+    assert plain["extra_body"] == {}
+    assert asked["extra_body"] == SEARCH_BODY
+    assert asked["messages"][0]["content"].endswith(open_ai_tools.WEB_SEARCH_HINT)
+
+
+@pytest.mark.asyncio
+async def test_asking_to_search_adds_a_hint(fake_redis, model_calls):
+    await open_ai_tools.talk(CHAT_ID, "привет")
+    await open_ai_tools.talk(CHAT_ID, "загугли курс евро", googleit=True)
+
+    assert open_ai_tools.WEB_SEARCH_HINT not in model_calls[0]["messages"][0]["content"]
+    assert model_calls[1]["messages"][0]["content"].endswith(open_ai_tools.WEB_SEARCH_HINT)
 
 
 @pytest.mark.asyncio
@@ -257,6 +301,21 @@ async def test_talk_returns_the_answer_with_its_history_key(fake_redis, model_ca
     assert record["role"] == "assistant"
     assert record["content"] == "Ответ модели"
     assert record["author"] == open_ai_tools.BOT_AUTHOR
+
+
+@pytest.mark.asyncio
+async def test_talk_returns_the_cited_pages(fake_redis, monkeypatch):
+    client = FakeClient(
+        _cited("Ответ", ("A", "https://a.test/x"), ("B", "https://b.test"), ("A again", "https://a.test/x"))
+    )
+    monkeypatch.setattr(open_ai_tools, "aclient", client)
+
+    answer = await open_ai_tools.talk(CHAT_ID, "вопрос")
+
+    assert answer == "Ответ"
+    assert answer.sources == [{"title": "A", "url": "https://a.test/x"}, {"title": "B", "url": "https://b.test"}]
+    # The history keeps the answer text only
+    assert [record["content"] for record in fake_redis.records() if record["role"] == "assistant"] == ["Ответ"]
 
 
 @pytest.mark.asyncio
@@ -286,21 +345,22 @@ async def test_record_expired_between_keys_and_get_is_skipped(fake_redis, model_
 
     await open_ai_tools.talk(CHAT_ID, "объясни", context=context)
 
-    contents = [message["content"] for message in model_calls[0]["msg_data"][1:]]
+    contents = [message["content"] for message in model_calls[0]["messages"][1:]]
     assert contents == ["ещё жив", "[08.12 12:00] Ancaro: объясни"]
 
 
 @pytest.mark.asyncio
 async def test_model_failure_reports_the_error(fake_redis, monkeypatch):
     async def failing_model(*args, **kwargs):
-        return None
+        return None, []
 
-    monkeypatch.setattr(open_ai_tools, "talk_open_ai_async", failing_model)
+    monkeypatch.setattr(open_ai_tools, "_chat_completion", failing_model)
 
     answer = await open_ai_tools.talk(CHAT_ID, "привет")
 
     assert answer == "=( connection error, retry again )="
     assert answer.answer_key is None
+    assert answer.sources == []
     assert fake_redis.records() == []
 
 
@@ -309,9 +369,9 @@ async def test_model_failure_drops_only_the_question_of_this_turn(fake_redis, mo
     async def failing_model(*args, **kwargs):
         # Another participant of the chat asks while the model is busy
         fake_redis.seed(2_000_000_000, "user", "чужой вопрос")
-        return None
+        return None, []
 
-    monkeypatch.setattr(open_ai_tools, "talk_open_ai_async", failing_model)
+    monkeypatch.setattr(open_ai_tools, "_chat_completion", failing_model)
 
     await open_ai_tools.talk(CHAT_ID, "мой вопрос", context=TalkContext(author="Ancaro"))
 
@@ -348,6 +408,18 @@ def test_trim_keeps_everything_that_fits():
 
 
 @pytest.mark.asyncio
+async def test_stateless_requests_use_the_talk_model_without_web_search(monkeypatch):
+    client = FakeClient("перевод", "перевод")
+    monkeypatch.setattr(open_ai_tools, "aclient", client)
+
+    assert await open_ai_tools.talk_open_ai_async(msg="привет") == "перевод"
+    assert await open_ai_tools.talk_open_ai_async(msg_data=[{"role": "user", "content": "hello"}]) == "перевод"
+
+    assert [call["model"] for call in client.calls] == [open_ai_tools.TALK_MODEL] * 2
+    assert [call["extra_body"] for call in client.calls] == [{}, {}]
+
+
+@pytest.mark.asyncio
 async def test_chat_completion_is_repeated_once_on_a_transient_failure(monkeypatch):
     monkeypatch.setattr(open_ai_tools, "LLM_RETRY_PAUSE_SECONDS", 0)
     client = FakeClient(_connection_error(), "повторился")
@@ -363,7 +435,10 @@ async def test_chat_completion_gives_up_after_the_second_failure(monkeypatch):
     client = FakeClient(_connection_error(), _status_error(openai.RateLimitError, 429))
     monkeypatch.setattr(open_ai_tools, "aclient", client)
 
-    assert await open_ai_tools.talk_open_ai_async(msg="привет") is None
+    assert await open_ai_tools._chat_completion(open_ai_tools.TALK_MODEL, [{"role": "user", "content": "x"}]) == (
+        None,
+        [],
+    )
     assert len(client.calls) == 2
 
 
@@ -377,17 +452,19 @@ async def test_chat_completion_does_not_repeat_a_rejected_request(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_chat_completion_picks_the_model(monkeypatch):
-    client = FakeClient("ок", "ок", "ок")
+async def test_chat_completion_sends_the_web_search_tool_and_collects_citations(monkeypatch):
+    client = FakeClient(
+        _cited("Ответ", ("A", "https://a.test/x"), ("B", "https://b.test"), ("A again", "https://a.test/x"))
+    )
     monkeypatch.setattr(open_ai_tools, "aclient", client)
 
-    await open_ai_tools.talk_open_ai_async(msg="привет")
-    await open_ai_tools.talk_open_ai_async(msg="найди", googleit=True)
-    await open_ai_tools.talk_open_ai_async(msg="сложное", gpt_maxi=True)
+    text, sources = await open_ai_tools._chat_completion(
+        open_ai_tools.TALK_MODEL, [{"role": "user", "content": "вопрос"}], open_ai_tools._web_search_body(True)
+    )
 
-    assert [call["model"] for call in client.calls] == [
-        "openai/gpt-5-mini",
-        "openai/gpt-5-mini:online",
-        "openai/gpt-5",
-    ]
-    assert all(call["extra_headers"] == open_ai_tools.extra_headers for call in client.calls)
+    assert text == "Ответ"
+    assert sources == [{"title": "A", "url": "https://a.test/x"}, {"title": "B", "url": "https://b.test"}]
+    call = client.calls[0]
+    assert call["model"] == open_ai_tools.TALK_MODEL
+    assert call["extra_body"] == SEARCH_BODY
+    assert call["extra_headers"] == open_ai_tools.extra_headers

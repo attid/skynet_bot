@@ -17,6 +17,14 @@ MAX_TOKENS = 56000
 save_time_long = 60 * 60 * 24
 # Author stored on the bot's own records.
 BOT_AUTHOR = "Скайнет"
+# Dialogue model; the "4" mode stays on the bigger one.
+TALK_MODEL = "openai/gpt-6-luna"
+TALK_MAXI_MODEL = "openai/gpt-5"
+# Web search on every dialogue turn: the model decides whether to search.
+# False keeps the search for the requests that ask for it explicitly ("загугли").
+WEB_SEARCH_ON_EVERY_TURN = True
+WEB_SEARCH_TOOL = {"type": "openrouter:web_search", "parameters": {"max_results": 3}}
+WEB_SEARCH_HINT = "Пользователь просит найти актуальную информацию в интернете — обязательно воспользуйся поиском."
 redis = Redis.from_url(config.redis_url)
 openai_key = config.openai_key.get_secret_value()
 enc = tiktoken.encoding_for_model("gpt-3.5-turbo")
@@ -56,13 +64,15 @@ def _record(msg, is_answer=False, message_id=None, author=None) -> dict:
 
 
 class TalkAnswer(str):
-    """Answer text that also carries the Redis key of its saved history record."""
+    """Answer text that also carries the Redis key of its record and the pages it cites."""
 
     answer_key: str | None
+    sources: list[dict]
 
-    def __new__(cls, text: str, answer_key: str | None = None) -> "TalkAnswer":
+    def __new__(cls, text: str, answer_key: str | None = None, sources: list[dict] | None = None) -> "TalkAnswer":
         answer = super().__new__(cls, text)
         answer.answer_key = answer_key
+        answer.sources = sources or []
         return answer
 
 
@@ -206,22 +216,27 @@ SYSTEM_PROMPT = (
 _WEEKDAYS = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
 
 
-def _system_prompt() -> str:
+def _system_prompt(hint: str | None = None) -> str:
     """Persona and formatting rules, plus the current date and time of the bot server."""
     now = datetime.now()
     today = f"Сегодня {now:%d.%m.%Y}, {_WEEKDAYS[now.weekday()]}, сейчас {now:%H:%M} (время сервера бота)."
-    return f"{SYSTEM_PROMPT}\n{today}"
+    return "\n".join([SYSTEM_PROMPT, today] + ([hint] if hint else []))
 
 
 async def talk(chat_id, msg, gpt_maxi=False, googleit=False, context: TalkContext | None = None) -> TalkAnswer:
-    """One dialogue turn: the user text with its reply context is stored, then sent to the model."""
+    """One dialogue turn: the user text with its reply context is stored, then sent to the model.
+
+    The model may search the web; the pages it cites come back in ``sources``.
+    """
     author = context.author if context else None
+    web_search = WEB_SEARCH_ON_EVERY_TURN or googleit
+    hint = WEB_SEARCH_HINT if googleit else None
     if gpt_maxi:
         # This mode keeps no history, so the replied message is always inlined.
         msg = compose_talk_message(msg, context)
         question_key = await save_to_redis(chat_id, msg, author=author)
-        msg = f"{_system_prompt()}\n\n{msg}"
-        msg = await talk_open_ai_async(msg=msg, gpt_maxi=True, googleit=googleit)
+        messages = [{"role": "user", "content": f"{_system_prompt(hint)}\n\n{msg}"}]
+        text, sources = await _chat_completion(TALK_MAXI_MODEL, messages, _web_search_body(web_search))
     else:
         records = await _load_history(chat_id)
         msg = compose_talk_message(msg, context, last_answer_id=last_answer_message_id(records))
@@ -229,10 +244,10 @@ async def talk(chat_id, msg, gpt_maxi=False, googleit=False, context: TalkContex
         question_key = await _store(chat_id, question)
         records.append(question)
         msg_data = _trim_history(_for_model(records))
-        msg_data.insert(0, {"role": "system", "content": _system_prompt()})
-        msg = await talk_open_ai_async(msg_data=msg_data, googleit=googleit)
-    if msg:
-        return TalkAnswer(msg, await save_to_redis(chat_id, msg, is_answer=True))
+        msg_data.insert(0, {"role": "system", "content": _system_prompt(hint)})
+        text, sources = await _chat_completion(TALK_MODEL, msg_data, _web_search_body(web_search))
+    if text:
+        return TalkAnswer(text, await save_to_redis(chat_id, text, is_answer=True), sources)
     else:
         # Drop the question of this very turn: the newest record of a busy chat may be someone else's.
         await redis.delete(question_key)
@@ -248,34 +263,59 @@ async def talk_open_ai_list_models(name_filter):
             print(raw.id)
 
 
-async def _chat_completion(model: str, messages: list[dict]) -> str | None:
-    """One chat request, repeated once on a transient failure; None when both attempts fail."""
+async def _chat_completion(
+    model: str, messages: list[dict], extra_body: dict | None = None
+) -> tuple[str | None, list[dict]]:
+    """One chat request, repeated once on a transient failure.
+
+    Returns the answer text with the pages it cites, or ``(None, [])`` when both attempts fail.
+    """
     for attempt in (1, 2):
         try:
             response = await aclient.chat.completions.create(
-                model=model, messages=messages, extra_headers=extra_headers
+                model=model,
+                messages=messages,
+                extra_headers=extra_headers,
+                extra_body=extra_body or {},
             )
-            return response.choices[0].message.content
+            message = response.choices[0].message
+            return message.content, _sources(message)
         except RETRYABLE_LLM_ERRORS as e:
             logger.warning(f"llm request failed (attempt {attempt}): {type(e).__name__}: {e}")
             if attempt == 1:
                 await asyncio.sleep(LLM_RETRY_PAUSE_SECONDS)
         except Exception as e:
             logger.warning(f"llm request failed: {type(e).__name__}: {e}")
-            return None
-    return None
+            return None, []
+    return None, []
 
 
-async def talk_open_ai_async(msg=None, msg_data=None, user_name=None, gpt_maxi=False, googleit: bool = False):
-    addons = ":online" if googleit else ""
+def _sources(message) -> list[dict]:
+    """Pages the answer cites (title and url), without duplicates, in order."""
+    sources: list[dict] = []
+    for annotation in getattr(message, "annotations", None) or []:
+        citation = getattr(annotation, "url_citation", None)
+        url = getattr(citation, "url", None)
+        if url and all(source["url"] != url for source in sources):
+            sources.append({"title": getattr(citation, "title", None) or url, "url": url})
+    return sources
+
+
+def _web_search_body(enabled: bool) -> dict:
+    """Request body additions that switch on the OpenRouter web search server tool."""
+    return {"tools": [WEB_SEARCH_TOOL]} if enabled else {}
+
+
+async def talk_open_ai_async(msg=None, msg_data=None, user_name=None, gpt_maxi=False):
+    """Stateless request (translation, comments, ...): the answer text only, no history, no web search."""
     if msg_data:
         messages = msg_data
     else:
         messages = [{"role": "user", "content": msg}]
         if user_name:
             messages[0]["name"] = user_name
-    model = "openai/gpt-5" if gpt_maxi else f"openai/gpt-5-mini{addons}"
-    return await _chat_completion(model, messages)
+    text, _ = await _chat_completion(TALK_MAXI_MODEL if gpt_maxi else TALK_MODEL, messages)
+    return text
 
 
 async def translate_text(text: str, target_language: str) -> str | None:

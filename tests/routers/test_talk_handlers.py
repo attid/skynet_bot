@@ -939,6 +939,85 @@ async def test_reply_to_bot_enables_search_on_zagugli(mock_telegram, router_app_
 
 
 @pytest.mark.asyncio
+async def test_reply_to_bot_appends_the_cited_pages(mock_telegram, router_app_context):
+    """Pages the model cited follow the answer in the message sent to Telegram."""
+    dp = router_app_context.dispatcher
+    dp.message.middleware(RouterTestMiddleware(router_app_context))
+    dp.include_router(talk_router)
+
+    my_talk_message.append("100*456")
+    router_app_context.ai_service.talk.return_value = TalkAnswer(
+        "AI Response",
+        "456:1700000000",
+        [{"title": "Bloomberg Linea", "url": "https://www.bloomberglinea.com/quote/EURUSD"}],
+    )
+
+    bot_msg = types.Message(
+        message_id=100,
+        date=datetime.datetime.now(),
+        chat=types.Chat(id=456, type="supergroup", title="Group"),
+        from_user=types.User(id=router_app_context.bot.id, is_bot=True, first_name="Bot", username="bot"),
+        text="Previous bot message",
+    )
+
+    update = types.Update(
+        update_id=52,
+        message=types.Message(
+            message_id=101,
+            date=datetime.datetime.now(),
+            chat=types.Chat(id=456, type="supergroup", title="Group"),
+            from_user=types.User(id=123, is_bot=False, first_name="User", username="user"),
+            text="какой курс евро?",
+            reply_to_message=bot_msg,
+        ),
+    )
+
+    await dp.feed_update(bot=router_app_context.bot, update=update)
+
+    sent = [r["data"]["text"] for r in mock_telegram.get_requests() if r["method"] == "sendMessage"]
+    assert sent == ["AI Response\n\nИсточники:\n1. Bloomberg Linea — https://www.bloomberglinea.com/quote/EURUSD"]
+
+
+def test_reply_text_drops_inline_links_when_sources_are_listed():
+    from routers.talk_handlers import _reply_text
+
+    linked = "Курс 1,08. ([upstox.com](https://upstox.com/eur-to-usd/?utm_source=openai))"
+    sources = [{"title": "Upstox", "url": "https://upstox.com/eur-to-usd/?utm_source=openai"}]
+
+    assert _reply_text(TalkAnswer(linked, None, sources), markdown=False) == (
+        "Курс 1,08. (upstox.com)\n\nИсточники:\n1. Upstox — https://upstox.com/eur-to-usd/?utm_source=openai"
+    )
+    # No citations: the model's own link is the only url the user gets, so it stays
+    assert _reply_text(TalkAnswer(linked, None, []), markdown=False) == linked
+
+
+def test_reply_text_lists_at_most_three_sources():
+    from routers.talk_handlers import _reply_text
+
+    plain = "Ответ"
+    assert _reply_text(plain, markdown=False) == plain
+
+    sources = [
+        {"title": "Title_1", "url": "https://a.test/some_page"},
+        {"title": "Second", "url": "https://b.test/2"},
+        {"title": "Third", "url": "https://c.test/3"},
+        {"title": "Fourth", "url": "https://d.test/4"},
+    ]
+    answer = TalkAnswer("Ответ", None, sources)
+
+    assert _reply_text(answer, markdown=False) == (
+        "Ответ\n\nИсточники:\n"
+        "1. Title_1 — https://a.test/some_page\n"
+        "2. Second — https://b.test/2\n"
+        "3. Third — https://c.test/3"
+    )
+    # Legacy Markdown would turn _some_page_ into italics: special characters are escaped
+    assert _reply_text(answer, markdown=True).endswith(
+        r"1. Title\_1 — https://a.test/some\_page" "\n2. Second — https://b.test/2\n3. Third — https://c.test/3"
+    )
+
+
+@pytest.mark.asyncio
 async def test_skynet_cyrillic_prefix(mock_telegram, router_app_context):
     """Test handlers work with Cyrillic СКАЙНЕТ prefix."""
     dp = router_app_context.dispatcher
