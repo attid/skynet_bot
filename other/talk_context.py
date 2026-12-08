@@ -14,8 +14,10 @@ SEPARATOR = "\n================\n"
 
 @dataclass(frozen=True)
 class TalkContext:
-    """What the user's message refers to."""
+    """Who writes the message and what it refers to."""
 
+    # Display name of the author of the message.
+    author: Optional[str] = None
     # Selected fragment of the replied message (``Message.quote``).
     quote: Optional[str] = None
     # Telegram message_id of the replied message.
@@ -26,19 +28,21 @@ class TalkContext:
 
 
 def talk_context_from_message(message: Message) -> Optional[TalkContext]:
-    """Build the talk context of a message; ``None`` when it replies to nothing."""
+    """Build the talk context of a message; ``None`` when it carries nothing worth passing."""
     reply = message.reply_to_message
     quote = getattr(message, "quote", None)
     quote_text = (quote.text if quote else None) or None
-    if reply is None and not quote_text:
+    author = message.from_user.full_name if message.from_user else None
+    if reply is None and not quote_text and not author:
         return None
 
-    author = reply.from_user.full_name if reply is not None and reply.from_user else None
+    reply_author = reply.from_user.full_name if reply is not None and reply.from_user else None
     return TalkContext(
+        author=author,
         quote=quote_text,
         reply_message_id=reply.message_id if reply is not None else None,
         reply_text=(reply.text or reply.caption or None) if reply is not None else None,
-        reply_author=author,
+        reply_author=reply_author,
     )
 
 

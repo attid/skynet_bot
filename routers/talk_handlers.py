@@ -95,7 +95,13 @@ async def cmd_last_check_reply_to_bot(message: Message, app_context: AppContext)
     talk_service = cast(Any, app_context.talk_service)
     if message.reply_to_message and f"{message.reply_to_message.message_id}*{message.chat.id}" in my_talk_message:
         # answer on bot message
-        answer = await ai_service.talk(message.chat.id, message.text or "", context=talk_context_from_message(message))
+        text = message.text or ""
+        answer = await ai_service.talk(
+            message.chat.id,
+            text,
+            googleit="загугли" in text.lower(),
+            context=talk_context_from_message(message),
+        )
 
         try:
             msg = await message.reply(answer, parse_mode=ParseMode.MARKDOWN)

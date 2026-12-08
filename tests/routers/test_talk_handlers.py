@@ -899,6 +899,43 @@ async def test_reply_to_bot_without_quote_passes_the_replied_message(mock_telegr
     assert kwargs["context"].quote is None
     assert kwargs["context"].reply_message_id == 100
     assert kwargs["context"].reply_text == "Previous bot message"
+    assert kwargs["googleit"] is False
+
+
+@pytest.mark.asyncio
+async def test_reply_to_bot_enables_search_on_zagugli(mock_telegram, router_app_context):
+    """Search works in the reply dialogue, same as in the "SKYNET ..." call."""
+    dp = router_app_context.dispatcher
+    dp.message.middleware(RouterTestMiddleware(router_app_context))
+    dp.include_router(talk_router)
+
+    my_talk_message.append("100*456")
+    router_app_context.ai_service.talk.return_value = "Search result"
+
+    bot_msg = types.Message(
+        message_id=100,
+        date=datetime.datetime.now(),
+        chat=types.Chat(id=456, type="supergroup", title="Group"),
+        from_user=types.User(id=router_app_context.bot.id, is_bot=True, first_name="Bot", username="bot"),
+        text="Previous bot message",
+    )
+
+    update = types.Update(
+        update_id=51,
+        message=types.Message(
+            message_id=101,
+            date=datetime.datetime.now(),
+            chat=types.Chat(id=456, type="supergroup", title="Group"),
+            from_user=types.User(id=123, is_bot=False, first_name="User", username="user"),
+            text="а загугли курс евро",
+            reply_to_message=bot_msg,
+        ),
+    )
+
+    await dp.feed_update(bot=router_app_context.bot, update=update)
+
+    _, kwargs = router_app_context.ai_service.talk.call_args
+    assert kwargs["googleit"] is True
 
 
 @pytest.mark.asyncio

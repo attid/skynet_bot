@@ -57,15 +57,32 @@ def test_compose_reply_is_inlined_when_history_is_unknown():
     assert compose_talk_message("объясни", context) == f"Ответ на сообщение:\nСтарый ответ{SEPARATOR}объясни"
 
 
-def test_context_is_none_without_reply_or_quote():
-    assert talk_context_from_message(_message(text="привет")) is None
+def test_context_without_reply_carries_only_the_author():
+    assert talk_context_from_message(_message(text="привет")) == TalkContext(author="User")
+
+
+def test_context_is_none_when_there_is_nothing_to_pass():
+    channel_post = types.Message(
+        message_id=101,
+        date=datetime.datetime.now(),
+        chat=CHAT,
+        from_user=None,
+        sender_chat=types.Chat(id=-1001, type="channel", title="Channel"),
+        text="пост канала",
+    )
+
+    assert talk_context_from_message(channel_post) is None
 
 
 def test_context_takes_the_selected_quote():
     message = _message(text="объясни", reply_to_message=_reply(), quote=types.TextQuote(text="Previous", position=0))
 
     assert talk_context_from_message(message) == TalkContext(
-        quote="Previous", reply_message_id=100, reply_text="Previous message", reply_author="Bot"
+        author="User",
+        quote="Previous",
+        reply_message_id=100,
+        reply_text="Previous message",
+        reply_author="Bot",
     )
 
 

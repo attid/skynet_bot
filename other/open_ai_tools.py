@@ -7,13 +7,16 @@ import httpx
 import tiktoken
 from redis.asyncio import Redis
 from loguru import logger
-from openai import AsyncOpenAI
+from openai import APIConnectionError, AsyncOpenAI, InternalServerError, RateLimitError
 from other.config_reader import config
 from other.gspread_tools import gs_save_new_task
 from other.talk_context import TalkContext, compose_talk_message
 
-MAX_TOKENS = 4000
-save_time_long = 60 * 60 * 2
+MAX_TOKENS = 56000
+# Lifetime of one dialogue record; the history is whatever is still alive.
+save_time_long = 60 * 60 * 24
+# Author stored on the bot's own records.
+BOT_AUTHOR = "Скайнет"
 redis = Redis.from_url(config.redis_url)
 openai_key = config.openai_key.get_secret_value()
 enc = tiktoken.encoding_for_model("gpt-3.5-turbo")
@@ -29,17 +32,24 @@ extra_headers = {
     "X-Title": "Montelibero Bot",  # Optional. Shows in rankings on openrouter.ai.
 }
 
+# Failures a repeated request can survive: network, timeouts, 429 and 5xx.
+RETRYABLE_LLM_ERRORS = (APIConnectionError, RateLimitError, InternalServerError)
+LLM_RETRY_PAUSE_SECONDS = 1
+
 
 # https://dialogflow.cloud.google.com/#/editAgent/mtl-skynet-hldy/
 
 
-def _record(msg, is_answer=False, message_id=None) -> dict:
+def _record(msg, is_answer=False, message_id=None, author=None) -> dict:
     """One dialogue record as stored in Redis."""
-    j = {"content": msg}
+    j = {"content": msg, "ts": datetime.now().isoformat(timespec="seconds")}
     if is_answer:
         j["role"] = "assistant"
+        j["author"] = BOT_AUTHOR
     else:
         j["role"] = "user"
+        if author:
+            j["author"] = author
     if message_id is not None:
         j["message_id"] = message_id
     return j
@@ -56,12 +66,17 @@ class TalkAnswer(str):
         return answer
 
 
-async def save_to_redis(chat_id, msg, is_answer=False, message_id=None) -> str:
-    """Store one dialogue record and return the Redis key of the record."""
+async def _store(chat_id, record: dict) -> str:
+    """Write one record under its own time-based key and return the key."""
     data_name = f"{chat_id}:{round(datetime.now().timestamp())}"
-    await redis.set(data_name, json.dumps(_record(msg, is_answer, message_id)))
+    await redis.set(data_name, json.dumps(record))
     await redis.expire(data_name, save_time_long)
     return data_name
+
+
+async def save_to_redis(chat_id, msg, is_answer=False, message_id=None, author=None) -> str:
+    """Store one dialogue record and return the Redis key of the record."""
+    return await _store(chat_id, _record(msg, is_answer, message_id, author))
 
 
 async def tag_answer(answer_key: str | None, message_id: int) -> None:
@@ -112,6 +127,8 @@ async def _load_history(chat_id) -> list[dict]:
 
     for key in keys:
         value = await redis.get(key)
+        if value is None:
+            continue  # the record expired between KEYS and GET
         message = json.loads(value)
         _, timestamp = key.decode().split(":")
         messages.append((float(timestamp), message))
@@ -123,18 +140,22 @@ async def _load_history(chat_id) -> list[dict]:
 
 def _trim_history(messages: list[dict]) -> list[dict]:
     """Drop the oldest records while the history exceeds MAX_TOKENS."""
-    # Подсчитываем токены
+    # Подсчитываем токены: один раз на запись, дальше только вычитаем
     model = "gpt-3.5-turbo"  # Или используйте другую модель, если необходимо
-    total_tokens = num_tokens_from_messages(messages, model=model)
+    overhead = 3  # каждый ответ начинается с 'assistant'
+    costs = [num_tokens_from_messages([message], model=model) - overhead for message in messages]
+    total_tokens = overhead + sum(costs)
     logger.info(f"Total tokens: {total_tokens}")
 
-    # Удаляем старые сообщения, если количество токенов превышает максимальное значение
-    while total_tokens > MAX_TOKENS and messages:
-        messages.pop(0)
-        total_tokens = num_tokens_from_messages(messages, model=model)
+    # Удаляем старые сообщения, пока количество токенов не влезет в максимум
+    dropped = 0
+    while total_tokens > MAX_TOKENS and dropped < len(messages):
+        total_tokens -= costs[dropped]
+        dropped += 1
+    if dropped:
         logger.info(f"Total tokens after removing: {total_tokens}")
 
-    return messages
+    return messages[dropped:]
 
 
 async def load_from_redis(chat_id):
@@ -142,8 +163,17 @@ async def load_from_redis(chat_id):
 
 
 def _for_model(records: list[dict]) -> list[dict]:
-    """History records as the model accepts them: role and content only."""
-    return [{"role": record.get("role"), "content": record.get("content", "")} for record in records]
+    """History as the model accepts it: role and content, labelled with time and author."""
+    return [{"role": record.get("role"), "content": _label(record) + record.get("content", "")} for record in records]
+
+
+def _label(record: dict) -> str:
+    """``[08.12 10:07] Ancaro: `` for records that carry both; empty for older ones."""
+    ts, author = record.get("ts"), record.get("author")
+    if not ts or not author:
+        return ""
+    when = datetime.fromisoformat(ts).strftime("%d.%m %H:%M")
+    return f"[{when}] {author}: "
 
 
 def last_answer_message_id(messages: list[dict]) -> int | None:
@@ -167,40 +197,45 @@ async def delete_last_redis(chat_id):
     await redis.delete(keys[-1])
 
 
+SYSTEM_PROMPT = (
+    "Тебя зовут Скайнет. Ты должна отвечать в женском роде.\n"
+    "Для форматирования используй ТОЛЬКО Telegram Markdown:\n"
+    "*жирный*, _курсив_, `код`, ```блок кода```\n"
+    "НЕ используй HTML-теги, [], () для ссылок, #, ## для заголовков и другую разметку."
+)
+_WEEKDAYS = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
+
+
+def _system_prompt() -> str:
+    """Persona and formatting rules, plus the current date and time of the bot server."""
+    now = datetime.now()
+    today = f"Сегодня {now:%d.%m.%Y}, {_WEEKDAYS[now.weekday()]}, сейчас {now:%H:%M} (время сервера бота)."
+    return f"{SYSTEM_PROMPT}\n{today}"
+
+
 async def talk(chat_id, msg, gpt_maxi=False, googleit=False, context: TalkContext | None = None) -> TalkAnswer:
     """One dialogue turn: the user text with its reply context is stored, then sent to the model."""
+    author = context.author if context else None
     if gpt_maxi:
         # This mode keeps no history, so the replied message is always inlined.
         msg = compose_talk_message(msg, context)
-        await save_to_redis(chat_id, msg)
-        msg = (
-            f"Тебя зовут Скайнет. Ты должна отвечать в женском роде.\n"
-            f"Для форматирования используй ТОЛЬКО Telegram Markdown: "
-            f"*жирный*, _курсив_, `код`, ```блок кода```. "
-            f"НЕ используй HTML-теги, [], () для ссылок, #, ## для заголовков и другую разметку.\n\n{msg}"
-        )
+        question_key = await save_to_redis(chat_id, msg, author=author)
+        msg = f"{_system_prompt()}\n\n{msg}"
         msg = await talk_open_ai_async(msg=msg, gpt_maxi=True, googleit=googleit)
     else:
         records = await _load_history(chat_id)
         msg = compose_talk_message(msg, context, last_answer_id=last_answer_message_id(records))
-        await save_to_redis(chat_id, msg)
-        records.append(_record(msg))
+        question = _record(msg, author=author)
+        question_key = await _store(chat_id, question)
+        records.append(question)
         msg_data = _trim_history(_for_model(records))
-        msg_data.insert(
-            0,
-            {
-                "role": "system",
-                "content": "Тебя зовут Скайнет. Ты должна отвечать в женском роде.\n"
-                "Для форматирования используй ТОЛЬКО Telegram Markdown:\n"
-                "*жирный*, _курсив_, `код`, ```блок кода```\n"
-                "НЕ используй HTML-теги, [], () для ссылок, #, ## для заголовков и другую разметку.",
-            },
-        )
+        msg_data.insert(0, {"role": "system", "content": _system_prompt()})
         msg = await talk_open_ai_async(msg_data=msg_data, googleit=googleit)
     if msg:
         return TalkAnswer(msg, await save_to_redis(chat_id, msg, is_answer=True))
     else:
-        await delete_last_redis(chat_id)
+        # Drop the question of this very turn: the newest record of a busy chat may be someone else's.
+        await redis.delete(question_key)
         return TalkAnswer("=( connection error, retry again )=")
 
 
@@ -213,6 +248,24 @@ async def talk_open_ai_list_models(name_filter):
             print(raw.id)
 
 
+async def _chat_completion(model: str, messages: list[dict]) -> str | None:
+    """One chat request, repeated once on a transient failure; None when both attempts fail."""
+    for attempt in (1, 2):
+        try:
+            response = await aclient.chat.completions.create(
+                model=model, messages=messages, extra_headers=extra_headers
+            )
+            return response.choices[0].message.content
+        except RETRYABLE_LLM_ERRORS as e:
+            logger.warning(f"llm request failed (attempt {attempt}): {type(e).__name__}: {e}")
+            if attempt == 1:
+                await asyncio.sleep(LLM_RETRY_PAUSE_SECONDS)
+        except Exception as e:
+            logger.warning(f"llm request failed: {type(e).__name__}: {e}")
+            return None
+    return None
+
+
 async def talk_open_ai_async(msg=None, msg_data=None, user_name=None, gpt_maxi=False, googleit: bool = False):
     addons = ":online" if googleit else ""
     if msg_data:
@@ -221,20 +274,8 @@ async def talk_open_ai_async(msg=None, msg_data=None, user_name=None, gpt_maxi=F
         messages = [{"role": "user", "content": msg}]
         if user_name:
             messages[0]["name"] = user_name
-    try:
-        if gpt_maxi:
-            chat_completion_resp = await aclient.chat.completions.create(
-                model="openai/gpt-5", messages=messages, extra_headers=extra_headers
-            )
-        else:
-            chat_completion_resp = await aclient.chat.completions.create(
-                model=f"openai/gpt-5-mini{addons}", messages=messages, extra_headers=extra_headers
-            )
-
-        return chat_completion_resp.choices[0].message.content
-    except Exception as e:
-        logger.info(e.args)
-        return None
+    model = "openai/gpt-5" if gpt_maxi else f"openai/gpt-5-mini{addons}"
+    return await _chat_completion(model, messages)
 
 
 async def translate_text(text: str, target_language: str) -> str | None:
