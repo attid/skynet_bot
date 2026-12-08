@@ -531,10 +531,16 @@ class AIService:
 
         return await generate_image(text)
 
-    async def talk(self, chat_id, text, gpt4=False, googleit=False):
+    async def talk(self, chat_id, text, gpt4=False, googleit=False, context=None):
         from other.open_ai_tools import talk
 
-        return await talk(chat_id, text, gpt_maxi=gpt4, googleit=googleit)
+        return await talk(chat_id, text, gpt_maxi=gpt4, googleit=googleit, context=context)
+
+    async def tag_answer(self, answer_key, message_id):
+        """Remember the id of the sent answer message in the dialogue history."""
+        from other.open_ai_tools import tag_answer
+
+        await tag_answer(answer_key, message_id)
 
     async def talk_get_comment(self, chat_id, text):
         from other.open_ai_tools import talk_get_comment

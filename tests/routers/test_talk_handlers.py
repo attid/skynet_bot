@@ -2,6 +2,7 @@ import pytest
 import datetime
 from aiogram import types
 
+from other.open_ai_tools import TalkAnswer
 from routers.talk_handlers import router as talk_router, my_talk_message
 from tests.conftest import RouterTestMiddleware
 
@@ -820,6 +821,87 @@ async def test_reply_to_bot_non_tracked_message(mock_telegram, router_app_contex
 
 
 @pytest.mark.asyncio
+async def test_reply_to_bot_with_selected_quote(mock_telegram, router_app_context):
+    """Reply to the bot's message with a selected fragment: the fragment travels as a quote."""
+    dp = router_app_context.dispatcher
+    dp.message.middleware(RouterTestMiddleware(router_app_context))
+    dp.include_router(talk_router)
+
+    my_talk_message.append("100*456")
+    router_app_context.ai_service.talk.return_value = TalkAnswer("AI Response", "456:1700000000")
+
+    bot_msg = types.Message(
+        message_id=100,
+        date=datetime.datetime.now(),
+        chat=types.Chat(id=456, type="supergroup", title="Group"),
+        from_user=types.User(id=router_app_context.bot.id, is_bot=True, first_name="Bot", username="bot"),
+        text="Previous bot message",
+    )
+
+    update = types.Update(
+        update_id=49,
+        message=types.Message(
+            message_id=101,
+            date=datetime.datetime.now(),
+            chat=types.Chat(id=456, type="supergroup", title="Group"),
+            from_user=types.User(id=123, is_bot=False, first_name="User", username="user"),
+            text="объясни подробнее",
+            reply_to_message=bot_msg,
+            quote=types.TextQuote(text="Previous bot message", position=0),
+        ),
+    )
+
+    await dp.feed_update(bot=router_app_context.bot, update=update)
+
+    args, kwargs = router_app_context.ai_service.talk.call_args
+    assert args == (456, "объясни подробнее")
+    assert kwargs["context"].quote == "Previous bot message"
+    assert kwargs["context"].reply_message_id == 100
+    # The sent answer is tagged with its Telegram message id
+    tag_args, _ = router_app_context.ai_service.tag_answer.call_args
+    assert tag_args[0] == "456:1700000000"
+    assert f"{tag_args[1]}*456" in my_talk_message
+
+
+@pytest.mark.asyncio
+async def test_reply_to_bot_without_quote_passes_the_replied_message(mock_telegram, router_app_context):
+    """Reply to the bot's message without a selection: the whole message travels as a context."""
+    dp = router_app_context.dispatcher
+    dp.message.middleware(RouterTestMiddleware(router_app_context))
+    dp.include_router(talk_router)
+
+    my_talk_message.append("100*456")
+    router_app_context.ai_service.talk.return_value = TalkAnswer("AI Response", "456:1700000000")
+
+    bot_msg = types.Message(
+        message_id=100,
+        date=datetime.datetime.now(),
+        chat=types.Chat(id=456, type="supergroup", title="Group"),
+        from_user=types.User(id=router_app_context.bot.id, is_bot=True, first_name="Bot", username="bot"),
+        text="Previous bot message",
+    )
+
+    update = types.Update(
+        update_id=50,
+        message=types.Message(
+            message_id=101,
+            date=datetime.datetime.now(),
+            chat=types.Chat(id=456, type="supergroup", title="Group"),
+            from_user=types.User(id=123, is_bot=False, first_name="User", username="user"),
+            text="объясни подробнее",
+            reply_to_message=bot_msg,
+        ),
+    )
+
+    await dp.feed_update(bot=router_app_context.bot, update=update)
+
+    _, kwargs = router_app_context.ai_service.talk.call_args
+    assert kwargs["context"].quote is None
+    assert kwargs["context"].reply_message_id == 100
+    assert kwargs["context"].reply_text == "Previous bot message"
+
+
+@pytest.mark.asyncio
 async def test_skynet_cyrillic_prefix(mock_telegram, router_app_context):
     """Test handlers work with Cyrillic СКАЙНЕТ prefix."""
     dp = router_app_context.dispatcher
@@ -1046,11 +1128,75 @@ async def test_skynet_talk_with_reply_context(mock_telegram, router_app_context)
     await dp.feed_update(bot=router_app_context.bot, update=update)
 
     assert router_app_context.ai_service.talk.called
-    call_args = router_app_context.ai_service.talk.call_args
-    msg_content = call_args[0][1]
-    # Should include both original message and the reply
-    assert "Original message context" in msg_content
-    assert "what about this?" in msg_content
+    args, kwargs = router_app_context.ai_service.talk.call_args
+    # The text stays as written, the replied message travels as a context
+    assert args[1] == "SKYNET what about this?"
+    assert kwargs["context"].reply_message_id == 1099
+    assert kwargs["context"].reply_text == "Original message context"
+    assert kwargs["context"].reply_author == "Other"
+
+
+@pytest.mark.asyncio
+async def test_skynet_talk_with_selected_quote(mock_telegram, router_app_context):
+    """Test cmd_last_check_p - a selected fragment of the replied message is passed as a quote."""
+    dp = router_app_context.dispatcher
+    dp.message.middleware(RouterTestMiddleware(router_app_context))
+    dp.include_router(talk_router)
+
+    router_app_context.ai_service.talk.return_value = "Response with context"
+
+    reply_msg = types.Message(
+        message_id=1099,
+        date=datetime.datetime.now(),
+        chat=types.Chat(id=456, type="supergroup", title="Group"),
+        from_user=types.User(id=789, is_bot=False, first_name="Other", username="other"),
+        text="First point. Second point.",
+    )
+
+    update = types.Update(
+        update_id=27,
+        message=types.Message(
+            message_id=1100,
+            date=datetime.datetime.now(),
+            chat=types.Chat(id=456, type="supergroup", title="Group"),
+            from_user=types.User(id=123, is_bot=False, first_name="User", username="user"),
+            text="SKYNET what about this?",
+            reply_to_message=reply_msg,
+            quote=types.TextQuote(text="Second point.", position=12),
+        ),
+    )
+
+    await dp.feed_update(bot=router_app_context.bot, update=update)
+
+    _, kwargs = router_app_context.ai_service.talk.call_args
+    assert kwargs["context"].quote == "Second point."
+
+
+@pytest.mark.asyncio
+async def test_skynet_talk_tags_the_sent_answer(mock_telegram, router_app_context):
+    """The id of the sent answer is attached to its history record."""
+    dp = router_app_context.dispatcher
+    dp.message.middleware(RouterTestMiddleware(router_app_context))
+    dp.include_router(talk_router)
+
+    router_app_context.ai_service.talk.return_value = TalkAnswer("Response", "123:1700000000")
+
+    update = types.Update(
+        update_id=28,
+        message=types.Message(
+            message_id=1101,
+            date=datetime.datetime.now(),
+            chat=types.Chat(id=123, type="private"),
+            from_user=types.User(id=123, is_bot=False, first_name="User", username="user"),
+            text="SKYNET hello",
+        ),
+    )
+
+    await dp.feed_update(bot=router_app_context.bot, update=update)
+
+    args, _ = router_app_context.ai_service.tag_answer.call_args
+    assert args[0] == "123:1700000000"
+    assert isinstance(args[1], int)
 
 
 @pytest.mark.asyncio

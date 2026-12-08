@@ -22,6 +22,7 @@ from other.constants import MTLChats, BotValueTypes
 from services.command_registry_service import update_command_info
 from other.pyro_tools import extract_telegram_info, pyro_update_msg_info
 from other.miniapps_tools import miniapps
+from other.talk_context import talk_context_from_message
 from services.app_context import AppContext
 from services.skyuser import SkyUser
 
@@ -94,13 +95,14 @@ async def cmd_last_check_reply_to_bot(message: Message, app_context: AppContext)
     talk_service = cast(Any, app_context.talk_service)
     if message.reply_to_message and f"{message.reply_to_message.message_id}*{message.chat.id}" in my_talk_message:
         # answer on bot message
-        msg_text = await ai_service.talk(message.chat.id, message.text or "")
+        answer = await ai_service.talk(message.chat.id, message.text or "", context=talk_context_from_message(message))
 
         try:
-            msg = await message.reply(msg_text, parse_mode=ParseMode.MARKDOWN)
+            msg = await message.reply(answer, parse_mode=ParseMode.MARKDOWN)
         except Exception:
-            msg = await message.reply(msg_text)
+            msg = await message.reply(answer)
         my_talk_message.append(f"{msg.message_id}*{msg.chat.id}")
+        await ai_service.tag_answer(getattr(answer, "answer_key", None), msg.message_id)
 
     await talk_service.answer_notify_message(message, app_context)
 
@@ -334,26 +336,26 @@ async def cmd_last_check_p(message: Message, session: AsyncSession, bot: Bot, ap
             return False
         gpt4 = True
 
-    msg = message_text
-    if message.reply_to_message and message.reply_to_message.text:
-        msg = f"{message.reply_to_message.text} \n================\n{message_text}"
-
+    # The replied message or its selected quote is inlined by the service (other/talk_context.py).
     googleit = "загугли" in message_text.lower()
 
-    msg = await ai_service.talk(message.chat.id, msg, gpt4, googleit=googleit)
+    answer = await ai_service.talk(
+        message.chat.id, message_text, gpt4, googleit=googleit, context=talk_context_from_message(message)
+    )
 
-    if msg is None:
-        msg = "=( connection error, retry again )="
+    if answer is None:
+        answer = "=( connection error, retry again )="
     try:
-        msg = await message.reply(msg, parse_mode=ParseMode.MARKDOWN)
+        msg = await message.reply(answer, parse_mode=ParseMode.MARKDOWN)
     except TelegramBadRequest:
         try:
-            msg = await message.reply(html_decoration.quote(msg), parse_mode=ParseMode.HTML)
+            msg = await message.reply(html_decoration.quote(answer), parse_mode=ParseMode.HTML)
         except TelegramBadRequest:
-            msg = await message.reply(html_decoration.quote(msg))
+            msg = await message.reply(html_decoration.quote(answer))
     if message.chat.type != ChatType.PRIVATE:
         # на случай вызова из /skynet
         my_talk_message.append(f"{msg.message_id}*{msg.chat.id}")
+    await ai_service.tag_answer(getattr(answer, "answer_key", None), msg.message_id)
 
 
 def register_handlers(dp, bot):

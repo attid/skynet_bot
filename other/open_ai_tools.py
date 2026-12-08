@@ -10,6 +10,7 @@ from loguru import logger
 from openai import AsyncOpenAI
 from other.config_reader import config
 from other.gspread_tools import gs_save_new_task
+from other.talk_context import TalkContext, compose_talk_message
 
 MAX_TOKENS = 4000
 save_time_long = 60 * 60 * 2
@@ -32,15 +33,47 @@ extra_headers = {
 # https://dialogflow.cloud.google.com/#/editAgent/mtl-skynet-hldy/
 
 
-async def save_to_redis(chat_id, msg, is_answer=False):
-    data_name = f"{chat_id}:{round(datetime.now().timestamp())}"
+def _record(msg, is_answer=False, message_id=None) -> dict:
+    """One dialogue record as stored in Redis."""
     j = {"content": msg}
     if is_answer:
         j["role"] = "assistant"
     else:
         j["role"] = "user"
-    await redis.set(data_name, json.dumps(j))
+    if message_id is not None:
+        j["message_id"] = message_id
+    return j
+
+
+class TalkAnswer(str):
+    """Answer text that also carries the Redis key of its saved history record."""
+
+    answer_key: str | None
+
+    def __new__(cls, text: str, answer_key: str | None = None) -> "TalkAnswer":
+        answer = super().__new__(cls, text)
+        answer.answer_key = answer_key
+        return answer
+
+
+async def save_to_redis(chat_id, msg, is_answer=False, message_id=None) -> str:
+    """Store one dialogue record and return the Redis key of the record."""
+    data_name = f"{chat_id}:{round(datetime.now().timestamp())}"
+    await redis.set(data_name, json.dumps(_record(msg, is_answer, message_id)))
     await redis.expire(data_name, save_time_long)
+    return data_name
+
+
+async def tag_answer(answer_key: str | None, message_id: int) -> None:
+    """Attach the id of the sent Telegram message to its history record, keeping the TTL."""
+    if not answer_key:
+        return
+    value = await redis.get(answer_key)
+    if not value:
+        return
+    j = json.loads(value)
+    j["message_id"] = message_id
+    await redis.set(answer_key, json.dumps(j), keepttl=True)
 
 
 def num_tokens_from_messages(messages, model="gpt-3.5-turbo"):
@@ -72,7 +105,8 @@ def num_tokens_from_messages(messages, model="gpt-3.5-turbo"):
     return num_tokens
 
 
-async def load_from_redis(chat_id):
+async def _load_history(chat_id) -> list[dict]:
+    """Not-yet-expired dialogue records of the chat, oldest first."""
     keys = await redis.keys(f"{chat_id}:*")
     messages = []
 
@@ -84,20 +118,40 @@ async def load_from_redis(chat_id):
 
     # Сортируем сообщения по времени (от самых старых к самым новым)
     messages.sort(key=lambda x: x[0])
+    return [msg[1] for msg in messages]
 
+
+def _trim_history(messages: list[dict]) -> list[dict]:
+    """Drop the oldest records while the history exceeds MAX_TOKENS."""
     # Подсчитываем токены
     model = "gpt-3.5-turbo"  # Или используйте другую модель, если необходимо
-    formatted_messages = [msg[1] for msg in messages]  # Форматируем сообщения для подсчета токенов
-    total_tokens = num_tokens_from_messages(formatted_messages, model=model)
+    total_tokens = num_tokens_from_messages(messages, model=model)
     logger.info(f"Total tokens: {total_tokens}")
 
     # Удаляем старые сообщения, если количество токенов превышает максимальное значение
     while total_tokens > MAX_TOKENS and messages:
         messages.pop(0)
-        total_tokens = num_tokens_from_messages([msg[1] for msg in messages], model=model)
+        total_tokens = num_tokens_from_messages(messages, model=model)
         logger.info(f"Total tokens after removing: {total_tokens}")
 
-    return [msg[1] for msg in messages]  # Возвращаем только данные сообщений
+    return messages
+
+
+async def load_from_redis(chat_id):
+    return _trim_history(_for_model(await _load_history(chat_id)))
+
+
+def _for_model(records: list[dict]) -> list[dict]:
+    """History records as the model accepts them: role and content only."""
+    return [{"role": record.get("role"), "content": record.get("content", "")} for record in records]
+
+
+def last_answer_message_id(messages: list[dict]) -> int | None:
+    """message_id of the newest bot answer in the loaded history, when it is known."""
+    for message in reversed(messages):
+        if message.get("role") == "assistant":
+            return message.get("message_id")
+    return None
 
 
 async def delete_last_redis(chat_id):
@@ -113,9 +167,12 @@ async def delete_last_redis(chat_id):
     await redis.delete(keys[-1])
 
 
-async def talk(chat_id, msg, gpt_maxi=False, googleit=False):
-    await save_to_redis(chat_id, msg)
+async def talk(chat_id, msg, gpt_maxi=False, googleit=False, context: TalkContext | None = None) -> TalkAnswer:
+    """One dialogue turn: the user text with its reply context is stored, then sent to the model."""
     if gpt_maxi:
+        # This mode keeps no history, so the replied message is always inlined.
+        msg = compose_talk_message(msg, context)
+        await save_to_redis(chat_id, msg)
         msg = (
             f"Тебя зовут Скайнет. Ты должна отвечать в женском роде.\n"
             f"Для форматирования используй ТОЛЬКО Telegram Markdown: "
@@ -124,7 +181,11 @@ async def talk(chat_id, msg, gpt_maxi=False, googleit=False):
         )
         msg = await talk_open_ai_async(msg=msg, gpt_maxi=True, googleit=googleit)
     else:
-        msg_data = await load_from_redis(chat_id)
+        records = await _load_history(chat_id)
+        msg = compose_talk_message(msg, context, last_answer_id=last_answer_message_id(records))
+        await save_to_redis(chat_id, msg)
+        records.append(_record(msg))
+        msg_data = _trim_history(_for_model(records))
         msg_data.insert(
             0,
             {
@@ -137,11 +198,10 @@ async def talk(chat_id, msg, gpt_maxi=False, googleit=False):
         )
         msg = await talk_open_ai_async(msg_data=msg_data, googleit=googleit)
     if msg:
-        await save_to_redis(chat_id, msg, is_answer=True)
-        return msg
+        return TalkAnswer(msg, await save_to_redis(chat_id, msg, is_answer=True))
     else:
         await delete_last_redis(chat_id)
-        return "=( connection error, retry again )="
+        return TalkAnswer("=( connection error, retry again )=")
 
 
 async def talk_open_ai_list_models(name_filter):
