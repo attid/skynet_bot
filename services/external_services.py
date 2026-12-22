@@ -533,8 +533,13 @@ class AIService:
 
     async def talk(self, chat_id, text, gpt4=False, googleit=False, context=None):
         from other.open_ai_tools import talk
+        from services import app_context as app_context_module
+        from services.llm_tools import dialogue_tools
 
-        return await talk(chat_id, text, gpt_maxi=gpt4, googleit=googleit, context=context)
+        # Read on every call: the context built at startup replaces the module default
+        tools = dialogue_tools(app_context_module.app_context, chat_id)
+        extra = {"tools": tools} if tools else {}
+        return await talk(chat_id, text, gpt_maxi=gpt4, googleit=googleit, context=context, **extra)
 
     async def tag_answer(self, answer_key, message_id):
         """Remember the id of the sent answer message in the dialogue history."""

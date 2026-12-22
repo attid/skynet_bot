@@ -468,3 +468,161 @@ async def test_chat_completion_sends_the_web_search_tool_and_collects_citations(
     assert call["model"] == open_ai_tools.TALK_MODEL
     assert call["extra_body"] == SEARCH_BODY
     assert call["extra_headers"] == open_ai_tools.extra_headers
+
+
+class FakeToolCall:
+    """A tool call of the model as the chat API returns it."""
+
+    def __init__(self, name: str, arguments: str, call_id: str = "call_1"):
+        self.id = call_id
+        self.function = SimpleNamespace(name=name, arguments=arguments)
+
+    def model_dump(self, **kwargs):
+        return {
+            "id": self.id,
+            "type": "function",
+            "function": {"name": self.function.name, "arguments": self.function.arguments},
+        }
+
+
+def _calling(*calls: FakeToolCall):
+    """A chat completion response whose message asks for ``calls`` instead of answering."""
+    message = SimpleNamespace(content=None, tool_calls=list(calls), annotations=[])
+    return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+
+def _echo_tool(handler=None) -> open_ai_tools.LlmTool:
+    def echo(arguments: dict) -> dict:
+        return {"echo": arguments}
+
+    return open_ai_tools.LlmTool(
+        name="echo",
+        description="Echoes the arguments",
+        parameters={"type": "object", "properties": {}},
+        handler=handler or echo,
+    )
+
+
+def _local_tools(call: dict) -> list[str]:
+    """Names of the local tools of a request; the web search comes first."""
+    return [tool["function"]["name"] for tool in call["extra_body"]["tools"][1:]]
+
+
+@pytest.mark.asyncio
+async def test_tool_call_is_answered_and_only_the_final_text_is_stored(fake_redis, monkeypatch):
+    client = FakeClient(_calling(FakeToolCall("echo", '{"q": "x"}')), "Финальный ответ")
+    monkeypatch.setattr(open_ai_tools, "aclient", client)
+
+    answer = await open_ai_tools.talk(CHAT_ID, "вопрос", tools=[_echo_tool()])
+
+    assert answer == "Финальный ответ"
+    first, second = client.calls
+    # The local tool travels next to the web search, and the model learns the tools exist
+    assert first["extra_body"]["tools"][0] == open_ai_tools.WEB_SEARCH_TOOL
+    assert _local_tools(first) == ["echo"]
+    assert open_ai_tools.TOOLS_HINT in first["messages"][0]["content"]
+    # The exchange goes back with the second request and stays out of the history
+    assert [message["role"] for message in second["messages"]] == ["system", "user", "assistant", "tool"]
+    assert second["messages"][-2:] == [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "call_1", "type": "function", "function": {"name": "echo", "arguments": '{"q": "x"}'}}
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_1", "content": '{"echo": {"q": "x"}}'},
+    ]
+    assert [(record["role"], record["content"]) for record in fake_redis.records()] == [
+        ("user", "вопрос"),
+        ("assistant", "Финальный ответ"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_failing_tool_is_reported_to_the_model(fake_redis, monkeypatch):
+    def broken(arguments: dict) -> dict:
+        raise RuntimeError("storage is down")
+
+    client = FakeClient(_calling(FakeToolCall("echo", "{}")), "Не получилось узнать")
+    monkeypatch.setattr(open_ai_tools, "aclient", client)
+
+    answer = await open_ai_tools.talk(CHAT_ID, "вопрос", tools=[_echo_tool(broken)])
+
+    assert answer == "Не получилось узнать"
+    assert client.calls[1]["messages"][-1]["content"] == '{"error": "RuntimeError: storage is down"}'
+
+
+@pytest.mark.asyncio
+async def test_unknown_tool_and_broken_arguments_are_reported_to_the_model(fake_redis, monkeypatch):
+    client = FakeClient(
+        _calling(
+            FakeToolCall("nope", "{}", "c1"),
+            FakeToolCall("echo", "not json", "c2"),
+            FakeToolCall("echo", "[1]", "c3"),
+        ),
+        "Ответ",
+    )
+    monkeypatch.setattr(open_ai_tools, "aclient", client)
+
+    assert await open_ai_tools.talk(CHAT_ID, "вопрос", tools=[_echo_tool()]) == "Ответ"
+
+    messages = client.calls[1]["messages"]
+    assert [call["id"] for call in messages[-4]["tool_calls"]] == ["c1", "c2", "c3"]
+    answers = [json.loads(message["content"]) for message in messages if message["role"] == "tool"]
+    assert answers[0] == {"error": "unknown tool nope"}
+    assert answers[1]["error"].startswith("JSONDecodeError:")
+    assert answers[2] == {"error": "ValueError: arguments must be a JSON object"}
+
+
+@pytest.mark.asyncio
+async def test_the_model_is_asked_without_the_tools_after_two_rounds(fake_redis, monkeypatch):
+    client = FakeClient(
+        _calling(FakeToolCall("echo", "{}", "c1")),
+        _calling(FakeToolCall("echo", "{}", "c2")),
+        "Хватит",
+    )
+    monkeypatch.setattr(open_ai_tools, "aclient", client)
+
+    assert await open_ai_tools.talk(CHAT_ID, "вопрос", tools=[_echo_tool()]) == "Хватит"
+
+    assert len(client.calls) == 3
+    assert _local_tools(client.calls[0]) == ["echo"]
+    assert _local_tools(client.calls[1]) == ["echo"]
+    assert client.calls[2]["extra_body"]["tools"] == [open_ai_tools.WEB_SEARCH_TOOL]
+    answered = [message for message in client.calls[2]["messages"] if message["role"] == "tool"]
+    assert [message["tool_call_id"] for message in answered] == ["c1", "c2"]
+
+
+@pytest.mark.asyncio
+async def test_model_failure_after_a_tool_call_drops_the_turn(fake_redis, monkeypatch):
+    monkeypatch.setattr(open_ai_tools, "LLM_RETRY_PAUSE_SECONDS", 0)
+    client = FakeClient(_calling(FakeToolCall("echo", "{}")), _connection_error(), _connection_error())
+    monkeypatch.setattr(open_ai_tools, "aclient", client)
+
+    answer = await open_ai_tools.talk(CHAT_ID, "вопрос", tools=[_echo_tool()])
+
+    assert answer == "=( connection error, retry again )="
+    assert fake_redis.records() == []
+
+
+@pytest.mark.asyncio
+async def test_gpt_maxi_mode_answers_tool_calls_too(fake_redis, monkeypatch):
+    client = FakeClient(_calling(FakeToolCall("echo", "{}")), "Ответ без истории")
+    monkeypatch.setattr(open_ai_tools, "aclient", client)
+
+    answer = await open_ai_tools.talk(CHAT_ID, "вопрос", gpt_maxi=True, tools=[_echo_tool()])
+
+    assert answer == "Ответ без истории"
+    first, second = client.calls
+    assert first["model"] == open_ai_tools.TALK_MAXI_MODEL
+    assert open_ai_tools.TOOLS_HINT in first["messages"][0]["content"]
+    assert [message["role"] for message in second["messages"]] == ["user", "assistant", "tool"]
+
+
+@pytest.mark.asyncio
+async def test_without_tools_the_turn_goes_as_before(fake_redis, model_calls):
+    await open_ai_tools.talk(CHAT_ID, "вопрос")
+
+    assert model_calls[0]["extra_body"] == SEARCH_BODY
+    assert open_ai_tools.TOOLS_HINT not in model_calls[0]["messages"][0]["content"]

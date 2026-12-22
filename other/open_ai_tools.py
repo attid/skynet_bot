@@ -1,6 +1,8 @@
 import asyncio
 import json
 import random
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, date
 
 import httpx
@@ -8,6 +10,7 @@ import tiktoken
 from redis.asyncio import Redis
 from loguru import logger
 from openai import APIConnectionError, AsyncOpenAI, InternalServerError, RateLimitError
+from openai.types.chat import ChatCompletionMessage
 from other.config_reader import config
 from other.gspread_tools import gs_save_new_task
 from other.talk_context import TalkContext, compose_talk_message
@@ -25,6 +28,11 @@ TALK_MAXI_MODEL = "openai/gpt-5"
 WEB_SEARCH_ON_EVERY_TURN = True
 WEB_SEARCH_TOOL = {"type": "openrouter:web_search", "parameters": {"max_results": 3}}
 WEB_SEARCH_HINT = "Пользователь просит найти актуальную информацию в интернете — обязательно воспользуйся поиском."
+# Local tools of a dialogue turn: the model asks for one, the bot answers, the model is asked again.
+TOOLS_HINT = (
+    "Свои команды и настройки чата узнавай через инструменты и называй команды из их ответов, ничего не выполняй сам."
+)
+TOOL_ROUNDS = 2
 redis = Redis.from_url(config.redis_url)
 openai_key = config.openai_key.get_secret_value()
 enc = tiktoken.encoding_for_model("gpt-3.5-turbo")
@@ -61,6 +69,24 @@ def _record(msg, is_answer=False, message_id=None, author=None) -> dict:
     if message_id is not None:
         j["message_id"] = message_id
     return j
+
+
+@dataclass(frozen=True)
+class LlmTool:
+    """A local tool the model may call: its handler runs in the bot and returns JSON-ready data."""
+
+    name: str
+    description: str
+    # JSON schema of the arguments object
+    parameters: dict
+    handler: Callable[[dict], object]
+
+    def schema(self) -> dict:
+        """The tool as the chat API receives it."""
+        return {
+            "type": "function",
+            "function": {"name": self.name, "description": self.description, "parameters": self.parameters},
+        }
 
 
 class TalkAnswer(str):
@@ -223,20 +249,31 @@ def _system_prompt(hint: str | None = None) -> str:
     return "\n".join([SYSTEM_PROMPT, today] + ([hint] if hint else []))
 
 
-async def talk(chat_id, msg, gpt_maxi=False, googleit=False, context: TalkContext | None = None) -> TalkAnswer:
+async def talk(
+    chat_id,
+    msg,
+    gpt_maxi=False,
+    googleit=False,
+    context: TalkContext | None = None,
+    tools: list[LlmTool] | None = None,
+) -> TalkAnswer:
     """One dialogue turn: the user text with its reply context is stored, then sent to the model.
 
-    The model may search the web; the pages it cites come back in ``sources``.
+    The model may search the web; the pages it cites come back in ``sources``. With ``tools``
+    it may also call the bot's local tools before answering.
     """
     author = context.author if context else None
     web_search = WEB_SEARCH_ON_EVERY_TURN or googleit
-    hint = WEB_SEARCH_HINT if googleit else None
+    hints = [WEB_SEARCH_HINT] if googleit else []
+    if tools:
+        hints.append(TOOLS_HINT)
+    hint = "\n".join(hints) if hints else None
     if gpt_maxi:
         # This mode keeps no history, so the replied message is always inlined.
         msg = compose_talk_message(msg, context)
         question_key = await save_to_redis(chat_id, msg, author=author)
         messages = [{"role": "user", "content": f"{_system_prompt(hint)}\n\n{msg}"}]
-        text, sources = await _chat_completion(TALK_MAXI_MODEL, messages, _web_search_body(web_search))
+        text, sources = await _answer(TALK_MAXI_MODEL, messages, _web_search_body(web_search), tools, chat_id)
     else:
         records = await _load_history(chat_id)
         msg = compose_talk_message(msg, context, last_answer_id=last_answer_message_id(records))
@@ -245,7 +282,7 @@ async def talk(chat_id, msg, gpt_maxi=False, googleit=False, context: TalkContex
         records.append(question)
         msg_data = _trim_history(_for_model(records))
         msg_data.insert(0, {"role": "system", "content": _system_prompt(hint)})
-        text, sources = await _chat_completion(TALK_MODEL, msg_data, _web_search_body(web_search))
+        text, sources = await _answer(TALK_MODEL, msg_data, _web_search_body(web_search), tools, chat_id)
     if text:
         return TalkAnswer(text, await save_to_redis(chat_id, text, is_answer=True), sources)
     else:
@@ -263,12 +300,19 @@ async def talk_open_ai_list_models(name_filter):
             print(raw.id)
 
 
-async def _chat_completion(
-    model: str, messages: list[dict], extra_body: dict | None = None
+async def _answer(
+    model: str, messages: list[dict], extra_body: dict, tools: list[LlmTool] | None, chat_id
 ) -> tuple[str | None, list[dict]]:
+    """The answer of one request, with the tool exchange in front of it when tools are given."""
+    if tools:
+        return await _chat_with_tools(model, messages, extra_body, tools, chat_id)
+    return await _chat_completion(model, messages, extra_body)
+
+
+async def _send(model: str, messages: list[dict], extra_body: dict | None = None) -> ChatCompletionMessage | None:
     """One chat request, repeated once on a transient failure.
 
-    Returns the answer text with the pages it cites, or ``(None, [])`` when both attempts fail.
+    Returns the message of the first choice, or ``None`` when both attempts fail.
     """
     for attempt in (1, 2):
         try:
@@ -278,16 +322,79 @@ async def _chat_completion(
                 extra_headers=extra_headers,
                 extra_body=extra_body or {},
             )
-            message = response.choices[0].message
-            return message.content, _sources(message)
+            return response.choices[0].message
         except RETRYABLE_LLM_ERRORS as e:
             logger.warning(f"llm request failed (attempt {attempt}): {type(e).__name__}: {e}")
             if attempt == 1:
                 await asyncio.sleep(LLM_RETRY_PAUSE_SECONDS)
         except Exception as e:
             logger.warning(f"llm request failed: {type(e).__name__}: {e}")
+            return None
+    return None
+
+
+async def _chat_completion(
+    model: str, messages: list[dict], extra_body: dict | None = None
+) -> tuple[str | None, list[dict]]:
+    """One chat request without local tools: the answer text with the pages it cites, or ``(None, [])``."""
+    message = await _send(model, messages, extra_body)
+    if message is None:
+        return None, []
+    return message.content, _sources(message)
+
+
+async def _chat_with_tools(
+    model: str, messages: list[dict], extra_body: dict, tools: list[LlmTool], chat_id
+) -> tuple[str | None, list[dict]]:
+    """One chat request with local tools: every tool call of the model is answered, then it is asked again.
+
+    ``messages`` grows by the tool exchange of this turn and is not stored afterwards.
+    After ``TOOL_ROUNDS`` the model is asked once more without the local tools.
+    """
+    handlers = {tool.name: tool for tool in tools}
+    server_tools = list(extra_body.get("tools", []))
+    for round_no in range(TOOL_ROUNDS + 1):
+        last_round = round_no == TOOL_ROUNDS
+        with_tools = server_tools if last_round else [*server_tools, *(tool.schema() for tool in tools)]
+        message = await _send(model, messages, {**extra_body, "tools": with_tools})
+        if message is None:
             return None, []
+        calls = getattr(message, "tool_calls", None) or []
+        if not calls or last_round:
+            return message.content, _sources(message)
+        messages.append(
+            {
+                "role": "assistant",
+                "content": message.content or "",
+                "tool_calls": [call.model_dump(exclude_none=True) for call in calls],
+            }
+        )
+        for call in calls:
+            result = _run_tool(handlers, call)
+            logger.info(
+                f"llm tool {call.function.name} in chat {chat_id}: "
+                f"{call.function.arguments} -> {json.dumps(result, ensure_ascii=False)[:200]}"
+            )
+            messages.append(
+                {"role": "tool", "tool_call_id": call.id or "", "content": json.dumps(result, ensure_ascii=False)}
+            )
     return None, []
+
+
+def _run_tool(handlers: dict[str, LlmTool], call) -> object:
+    """Result of one tool call for the model; a failure becomes an error payload instead of a lost turn."""
+    name = call.function.name
+    tool = handlers.get(name)
+    if tool is None:
+        return {"error": f"unknown tool {name}"}
+    try:
+        arguments = json.loads(call.function.arguments or "{}")
+        if not isinstance(arguments, dict):
+            raise ValueError("arguments must be a JSON object")
+        return tool.handler(arguments)
+    except Exception as e:
+        logger.warning(f"llm tool {name} failed: {type(e).__name__}: {e}")
+        return {"error": f"{type(e).__name__}: {e}"}
 
 
 def _sources(message) -> list[dict]:

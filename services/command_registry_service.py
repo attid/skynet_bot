@@ -9,18 +9,25 @@ from dataclasses import dataclass, field
 _pending_commands: dict[str, dict] = {}
 
 
-def update_command_info(command_name: str, info: str, cmd_type: int = 0, cmd_list: str = ""):
+def update_command_info(command_name: str, info: str, cmd_type: int = 0, cmd_list: str = "", llm_help: str = ""):
     """Decorator to register command info at module load time.
 
     Args:
         command_name: The command name (e.g., 'help', 'start')
-        info: Description of what the command does
+        info: Description of what the command does; one short line, it must fit the inline mode
         cmd_type: Command type (0=none, 1=in list, 2=in dict, 3=dict with users)
         cmd_list: Command list identifier
+        llm_help: Longer explanation for the dialogue model (syntax, access, example);
+            the inline mode and /help keep using ``info``
     """
 
     def decorator(func: Callable) -> Callable:
-        _pending_commands[command_name] = {"info": info, "cmd_type": cmd_type, "cmd_list": cmd_list}
+        _pending_commands[command_name] = {
+            "info": info,
+            "cmd_type": cmd_type,
+            "cmd_list": cmd_list,
+            "llm_help": llm_help,
+        }
         return func
 
     return decorator
@@ -40,6 +47,8 @@ class CommandInfo:
     cmd_type: int = 0  # 0=none, 1=in list, 2=in dict, 3=dict with users
     cmd_list: list[str] = field(default_factory=list)
     hidden: bool = False
+    # Longer explanation for the dialogue model; empty until a command gets one.
+    llm_help: str = ""
 
 
 class CommandRegistryService:
@@ -60,6 +69,7 @@ class CommandRegistryService:
         cmd_type: int = 0,
         cmd_list: Optional[list[str]] = None,
         hidden: bool = False,
+        llm_help: str = "",
     ) -> None:
         """Register a command with metadata."""
         with self._lock:
@@ -69,6 +79,7 @@ class CommandRegistryService:
                 cmd_type=cmd_type,
                 cmd_list=cmd_list or [],
                 hidden=hidden,
+                llm_help=llm_help,
             )
 
     def get_command(self, name: str) -> Optional[CommandInfo]:
@@ -138,4 +149,5 @@ class CommandRegistryService:
                     cmd_type=data.get("cmd_type", 0),
                     cmd_list=cmd_list,
                     hidden=data.get("hidden", False),
+                    llm_help=data.get("llm_help") or "",
                 )

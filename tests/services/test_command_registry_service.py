@@ -1,6 +1,15 @@
 """Tests for CommandRegistryService."""
 
-from services.command_registry_service import CommandRegistryService, CommandInfo
+from types import SimpleNamespace
+
+import services.command_registry_service as registry_module
+from routers.inline import _get_commands_dict
+from services.command_registry_service import (
+    CommandInfo,
+    CommandRegistryService,
+    get_pending_commands,
+    update_command_info,
+)
 
 
 class TestCommandRegistryServiceBasicOperations:
@@ -167,3 +176,50 @@ class TestCommandRegistryServiceBulkLoad:
         service.load_commands({"new": {"description": "New command"}})
         assert not service.has_command("old")
         assert service.has_command("new")
+
+
+class TestCommandRegistryServiceLlmHelp:
+    """The long explanation for the dialogue model travels with the command; inline stays short."""
+
+    def test_decorator_keeps_llm_help_for_the_startup_load(self):
+        update_command_info("/llm_help_probe", "short", 1, "probe", llm_help="long")(lambda: None)
+        try:
+            assert get_pending_commands()["/llm_help_probe"] == {
+                "info": "short",
+                "cmd_type": 1,
+                "cmd_list": "probe",
+                "llm_help": "long",
+            }
+        finally:
+            registry_module._pending_commands.pop("/llm_help_probe", None)
+
+    def test_decorator_without_llm_help_stores_an_empty_one(self):
+        update_command_info("/llm_help_probe", "short")(lambda: None)
+        try:
+            assert get_pending_commands()["/llm_help_probe"]["llm_help"] == ""
+        finally:
+            registry_module._pending_commands.pop("/llm_help_probe", None)
+
+    def test_load_commands_reads_llm_help_and_defaults_to_empty(self):
+        service = CommandRegistryService()
+        service.load_commands(
+            {"/a": {"info": "a", "llm_help": "long"}, "/b": {"info": "b"}, "/c": {"info": "c", "llm_help": None}}
+        )
+
+        assert service.get_command("/a").llm_help == "long"
+        assert service.get_command("/b").llm_help == ""
+        assert service.get_command("/c").llm_help == ""
+
+    def test_register_command_stores_llm_help(self):
+        service = CommandRegistryService()
+        service.register_command(name="a", description="a", llm_help="long")
+
+        assert service.get_command("a").llm_help == "long"
+
+    def test_inline_format_keeps_the_short_description_only(self):
+        service = CommandRegistryService()
+        service.register_command(name="/a", description="short", llm_help="long")
+
+        commands = _get_commands_dict(SimpleNamespace(command_registry=service))
+
+        assert commands == {"/a": {"info": "short", "cmd_type": 0, "cmd_list": ""}}

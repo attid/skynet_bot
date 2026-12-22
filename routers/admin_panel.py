@@ -596,7 +596,17 @@ def welcome_kb(chat_id: int) -> InlineKeyboardMarkup:
 # ============ Command Handler ============
 
 
-@update_command_info("/admin", "Admin panel. In private: pick a chat; in a chat: open this chat's panel (admins only)")
+@update_command_info(
+    "/admin",
+    "Admin panel. In private: pick a chat; in a chat: open this chat's panel (admins only)",
+    llm_help=(
+        "Открывает панель настроек бота для чата: переключатели настроек, приветствие, модерация и прочее.\n"
+        "Синтаксис: в группе — /admin даёт кнопку на панель этого чата в личке с ботом; "
+        "в личке — /admin показывает список чатов, где вы админ, "
+        "а /admin @username или /admin -100123456 открывает настройки сразу.\n"
+        "Кому доступно: администраторы чата."
+    ),
+)
 @router.message(Command(commands=["admin"]), F.chat.type == ChatType.PRIVATE)
 async def cmd_admin(message: Message, session: AsyncSession, bot: Bot, app_context: AppContext):
     """Entry point for admin panel - shows list of chats where user is admin.

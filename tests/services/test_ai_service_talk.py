@@ -1,12 +1,17 @@
 import datetime
+from types import SimpleNamespace
 
 import pytest
 from aiogram import types
 
 import other.open_ai_tools as open_ai_tools
+import services.app_context as app_context_module
 from other.talk_context import TalkContext
+from services.command_registry_service import CommandRegistryService
+from services.config_service import ConfigService
 from services.external_services import AIService, TalkService
-from tests.fakes import FakeAsyncMethod
+from services.feature_flags import FeatureFlagsService
+from tests.fakes import FakeAsyncMethod, FakeConfigRepositoryProtocol
 
 
 @pytest.mark.asyncio
@@ -87,3 +92,36 @@ async def test_talk_service_answer_notify_ignores_reply_without_from_user():
     await service.answer_notify_message(message, app_context)
 
     bot.send_message.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_ai_service_talk_passes_the_tools_of_the_chat(monkeypatch):
+    mock_talk = FakeAsyncMethod(return_value="ok")
+    monkeypatch.setattr(open_ai_tools, "talk", mock_talk)
+    registry = CommandRegistryService()
+    registry.register_command(name="/fee", description="показать комиссию")
+    config_service = ConfigService(FakeConfigRepositoryProtocol())
+    monkeypatch.setattr(
+        app_context_module,
+        "app_context",
+        SimpleNamespace(
+            command_registry=registry, feature_flags=FeatureFlagsService(config_service), config_service=config_service
+        ),
+    )
+
+    await AIService().talk(-100123, "что ты умеешь?")
+
+    tools = mock_talk.call_args[1]["tools"]
+    assert [tool.name for tool in tools] == ["find_command", "get_chat_settings"]
+    assert tools[0].handler({"query": "fee"})["commands"][0]["name"] == "/fee"
+
+
+@pytest.mark.asyncio
+async def test_ai_service_talk_sends_no_tools_without_a_registry(monkeypatch):
+    mock_talk = FakeAsyncMethod(return_value="ok")
+    monkeypatch.setattr(open_ai_tools, "talk", mock_talk)
+    monkeypatch.setattr(app_context_module, "app_context", SimpleNamespace())
+
+    await AIService().talk(123, "привет")
+
+    assert "tools" not in mock_talk.call_args[1]
