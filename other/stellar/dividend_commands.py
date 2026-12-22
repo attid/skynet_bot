@@ -135,6 +135,37 @@ async def get_liquidity_pools_for_asset(asset: Asset) -> list:
         return pools
 
 
+def _get_mtl_balances(account: dict, pools: dict[str, dict]) -> tuple[float, float]:
+    """Calculate direct and liquidity pool MTL/MTLRECT balances for an account."""
+    balance_mtl = 0.0
+    balance_rect = 0.0
+    mtl_key = f"{MTLAssets.mtl_asset.code}:{MTLAssets.mtl_asset.issuer}"
+    rect_key = f"{MTLAssets.mtlrect_asset.code}:{MTLAssets.mtlrect_asset.issuer}"
+
+    for balance in account["balances"]:
+        asset_type = balance["asset_type"]
+        if asset_type.startswith("credit_alphanum") and balance.get("asset_issuer") == MTLAddresses.public_issuer:
+            if balance["asset_code"] == MTLAssets.mtl_asset.code:
+                balance_mtl += float(balance["balance"])
+            elif balance["asset_code"] == MTLAssets.mtlrect_asset.code:
+                balance_rect += float(balance["balance"])
+        elif asset_type == "liquidity_pool_shares":
+            pool = pools.get(balance["liquidity_pool_id"])
+            if pool is None:
+                continue
+
+            pool_share = float(balance["balance"])
+            total_shares = float(pool["total_shares"])
+            if pool_share <= 0 or total_shares <= 0:
+                continue
+
+            account_share = pool_share / total_shares
+            balance_mtl += account_share * float(pool["reserves_dict"].get(mtl_key, 0))
+            balance_rect += account_share * float(pool["reserves_dict"].get(rect_key, 0))
+
+    return balance_mtl, balance_rect
+
+
 async def cmd_create_list(session: AsyncSession, memo: str, pay_type: int) -> int:
     """
     Create new dividend list record in database.
@@ -245,20 +276,22 @@ async def cmd_calc_divs(session: AsyncSession, div_list_id: int, donate_list_id:
     div_accounts = []
     donates = []
 
-    # Get all accounts with MTL
+    # Get all accounts with MTL and all pools containing MTL or MTLRECT
     accounts = await stellar_get_all_mtl_holders()
+    pools = {}
+    for asset in (MTLAssets.mtl_asset, MTLAssets.mtlrect_asset):
+        for pool in await get_liquidity_pools_for_asset(asset):
+            pools[pool["id"]] = pool
 
-    # Calculate total MTL and MTLRECT sum
+    # Calculate total direct and liquidity pool MTL and MTLRECT sum
     mtl_sum = 0.0
     for account in accounts:
-        balances = account["balances"]
-        for balance in balances:
-            if balance["asset_type"][0:15] == "credit_alphanum":
-                if balance["asset_issuer"] == MTLAddresses.public_issuer:
-                    if balance["asset_code"] == "MTL":
-                        mtl_sum += float(balance["balance"])
-                    elif balance["asset_code"] == "MTLRECT":
-                        mtl_sum += float(balance["balance"])
+        balance_mtl, balance_rect = _get_mtl_balances(account, pools)
+        mtl_sum += balance_mtl + balance_rect
+
+    if mtl_sum <= 0:
+        logger.warning("No positive MTL/MTLRECT balances found for dividend calculation")
+        return []
 
     # Determine distribution amount
     if test_sum > 0:
@@ -277,19 +310,16 @@ async def cmd_calc_divs(session: AsyncSession, div_list_id: int, donate_list_id:
     # Process each account
     for account in accounts:
         balances = account["balances"]
-        balance_mtl = 0
-        balance_rect = 0
+        balance_mtl, balance_rect = _get_mtl_balances(account, pools)
         eur = 0
-        # check all balance
         for balance in balances:
-            if balance["asset_type"][0:15] == "credit_alphanum":
-                if balance["asset_issuer"] == MTLAddresses.public_issuer:
-                    if balance["asset_code"] == "MTL":
-                        balance_mtl = round(float(balance["balance"]), 7)
-                    elif balance["asset_code"] == "MTLRECT":
-                        balance_rect = round(float(balance["balance"]), 7)
-                    elif balance["asset_code"] == "EURMTL":
-                        eur = 1
+            if (
+                balance["asset_type"].startswith("credit_alphanum")
+                and balance.get("asset_issuer") == MTLAddresses.public_issuer
+                and balance["asset_code"] == "EURMTL"
+            ):
+                eur = 1
+                break
 
         total_balance = balance_mtl + balance_rect
         div = round(div_sum / mtl_sum * total_balance, 7)
