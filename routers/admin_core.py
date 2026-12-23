@@ -245,7 +245,16 @@ async def cmd_create_topic(message: Message, app_context: AppContext, skyuser: S
         await utils_service.delete_now(message)
 
 
-@update_command_info("/all", "тегнуть всех пользователей. работает зависимо от чата. и только в рабочих чатах")
+@update_command_info(
+    "/all",
+    "тегнуть всех пользователей. работает зависимо от чата. и только в рабочих чатах",
+    llm_help=(
+        "Упоминает всех участников чата одним сообщением: боты пропускаются, у кого нет username — "
+        "имя со ссылкой на профиль.\n"
+        "Синтаксис: /all\n"
+        "Кому доступно: все. Работает не во всех чатах, а только в рабочих — зависит от настроек чата."
+    ),
+)
 @router.message(Command(commands=["all"]))
 async def cmd_all(message: Message, app_context: AppContext):
     if not app_context or not app_context.group_service:
@@ -266,7 +275,18 @@ async def cmd_all(message: Message, app_context: AppContext):
     await message.reply(text, parse_mode=ParseMode.HTML)
 
 
-@update_command_info("/check_entry_channel", "Запустить проверку всех участников на подписку в обязательный канал.")
+@update_command_info(
+    "/check_entry_channel",
+    "Запустить проверку всех участников на подписку в обязательный канал.",
+    llm_help=(
+        "Проверяет всех участников чата на подписку на обязательный канал и применяет ограничение "
+        "к тем, кто не подписан.\n"
+        "Синтаксис: /check_entry_channel\n"
+        "Кому доступно: администраторы чата.\n"
+        "Нужно заранее: включённый /set_entry_channel. Бот отвечает, сколько участников проверено "
+        "и к скольким применено ограничение."
+    ),
+)
 @router.message(Command(commands=["check_entry_channel"]))
 async def cmd_check_entry_channel(message: Message, bot: Bot, app_context: AppContext, skyuser: SkyUser):
     if not app_context or not app_context.group_service or not app_context.utils_service:
@@ -343,7 +363,18 @@ async def cmd_delete_dead_members(message: Message, state: FSMContext, app_conte
         await message.reply(f"An error occurred while removing deleted users: {str(e)}")
 
 
-@update_command_info("/mute", "Блокирует пользователя в текущей ветке (reply или @username)")
+@update_command_info(
+    "/mute",
+    "Блокирует пользователя в текущей ветке (reply или @username)",
+    llm_help=(
+        "Заглушает пользователя в этом топике: он не может писать до окончания срока. Пользователь "
+        "указывается ответом на его сообщение или @username (username важнее).\n"
+        "Синтаксис: /mute [@username] [срок] — срок пишется числом с буквой: s (секунды), m (минуты), "
+        "h (часы), d (дни), w (недели), можно сочетать, например 1h30m. Без срока — 15 минут.\n"
+        "Кому доступно: администраторы топика (см. /add_topic_admin).\n"
+        "Работает только в топике и только при включённом /set_moderate. Отменяет /unmute."
+    ),
+)
 @router.message(ChatInOption("moderate"), Command(commands=["mute"]))
 async def cmd_mute(message: Message, app_context: AppContext, skyuser: SkyUser):
     if not app_context or not app_context.admin_service or not app_context.db_service:
@@ -392,7 +423,16 @@ async def cmd_mute(message: Message, app_context: AppContext, skyuser: SkyUser):
     await utils_service.delete_now(message)
 
 
-@update_command_info("/unmute", "Снимает мьют пользователя в текущей ветке (reply или @username)")
+@update_command_info(
+    "/unmute",
+    "Снимает мьют пользователя в текущей ветке (reply или @username)",
+    llm_help=(
+        "Снимает заглушение с пользователя в этом топике.\n"
+        "Синтаксис: /unmute @username или /unmute ответом на сообщение пользователя.\n"
+        "Кому доступно: администраторы топика (см. /add_topic_admin).\n"
+        "Работает только в топике и только при включённом /set_moderate."
+    ),
+)
 @router.message(ChatInOption("moderate"), Command(commands=["unmute"]))
 async def cmd_unmute(message: Message, app_context: AppContext, skyuser: SkyUser):
     if not app_context or not app_context.admin_service or not app_context.db_service:
@@ -440,7 +480,17 @@ async def cmd_unmute(message: Message, app_context: AppContext, skyuser: SkyUser
     await utils_service.delete_now(message)
 
 
-@update_command_info("/show_mute", "Показывает пользователей, которые заблокированы в текущей ветке")
+@update_command_info(
+    "/show_mute",
+    "Показывает пользователей, которые заблокированы в текущей ветке",
+    llm_help=(
+        "Показывает, кто сейчас заглушен в этом топике и сколько времени осталось; истёкшие "
+        "заглушения при этом убираются.\n"
+        "Синтаксис: /show_mute\n"
+        "Кому доступно: администраторы топика (см. /add_topic_admin).\n"
+        "Работает только в топике и только при включённом /set_moderate."
+    ),
+)
 @router.message(ChatInOption("moderate"), Command(commands=["show_mute"]))
 async def cmd_show_mutes(message: Message, app_context: AppContext, skyuser: SkyUser):
     if not app_context or not app_context.admin_service or not app_context.db_service:
@@ -505,7 +555,16 @@ async def cmd_show_mutes(message: Message, app_context: AppContext, skyuser: Sky
     await utils_service.delete_now(message)
 
 
-@update_command_info("/del", "Удаляет сообщение в текущей ветке по reply")
+@update_command_info(
+    "/del",
+    "Удаляет сообщение в текущей ветке по reply",
+    llm_help=(
+        "Удаляет сообщение в этом топике — то, на которое вы ответили командой, — с записью, кто удалил.\n"
+        "Синтаксис: /del ответом на сообщение.\n"
+        "Кому доступно: администраторы топика (см. /add_topic_admin).\n"
+        "Работает только в топике и только при включённом /set_moderate."
+    ),
+)
 @router.message(ChatInOption("moderate"), Command(commands=["del"]))
 async def cmd_del_message(message: Message, bot: Bot, app_context: AppContext, skyuser: SkyUser):
     if not app_context or not app_context.admin_service or not app_context.utils_service:
@@ -762,7 +821,15 @@ async def cmd_send_me(message: Message, bot: Bot, skyuser: SkyUser):
 
 
 @update_command_info(
-    "/alert_me", "Делает подписку на упоминания и сообщает об упоминаниях в личку(alarm)", 3, "alert_me"
+    "/alert_me",
+    "Делает подписку на упоминания и сообщает об упоминаниях в личку(alarm)",
+    3,
+    "alert_me",
+    llm_help=(
+        "Личная подписка на упоминания в этом чате: бот сообщает о них в личку.\n"
+        "Синтаксис: /alert_me\n"
+        "Кому доступно: все. Та же команда отменяет подписку — бот отвечает «Added» или «Removed»."
+    ),
 )
 @router.message(Command(commands=["alert_me"]))
 async def cmd_set_alert_me(message: Message, app_context: AppContext):
@@ -792,7 +859,15 @@ async def cmd_set_alert_me(message: Message, app_context: AppContext):
     await utils_service.sleep_and_delete(msg, 60)
 
 
-@update_command_info("/calc", "Посчитать сообщения от ответного")
+@update_command_info(
+    "/calc",
+    "Посчитать сообщения от ответного",
+    llm_help=(
+        "Считает, сколько сообщений было в чате после того, на которое вы ответили.\n"
+        "Синтаксис: /calc ответом на сообщение.\n"
+        "Кому доступно: все."
+    ),
+)
 @router.message(Command(commands=["calc"]))
 async def cmd_calc(message: Message):
     if not message.reply_to_message:
@@ -808,7 +883,16 @@ async def cmd_calc(message: Message):
         await message.delete()
 
 
-@update_command_info("/web_pin", "Делает пост который можно потом редактировать в WebApp")
+@update_command_info(
+    "/web_pin",
+    "Делает пост который можно потом редактировать в WebApp",
+    llm_help=(
+        "Публикует сообщение от имени бота с кнопкой Edit: кнопка открывает веб-редактор, где текст "
+        "сообщения можно менять.\n"
+        "Синтаксис: /web_pin текст (без текста будет «new text»).\n"
+        "Кому доступно: все."
+    ),
+)
 @update_command_info(
     "/web_pin comment", "В личке делает пост который можно потом редактировать в WebApp по ссылке для пересылки"
 )
@@ -854,7 +938,15 @@ async def cmd_web_pin(message: Message, command: CommandObject):
     await sent_message.edit_reply_markup(reply_markup=reply_markup)
 
 
-@update_command_info("/show_all_topic_admin", "Показать всех администраторов всех топиков")
+@update_command_info(
+    "/show_all_topic_admin",
+    "Показать всех администраторов всех топиков",
+    llm_help=(
+        "Показывает администраторов всех топиков чата со ссылками на топики.\n"
+        "Синтаксис: /show_all_topic_admin\n"
+        "Кому доступно: администраторы чата."
+    ),
+)
 @router.message(Command(commands=["show_all_topic_admin"]))
 async def cmd_show_all_topic_admin(message: Message, app_context: AppContext, skyuser: SkyUser):
     if not app_context or not app_context.admin_service:

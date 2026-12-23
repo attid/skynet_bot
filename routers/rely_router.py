@@ -36,7 +36,16 @@ GRIST_ACCESS_ID = RELY_GRIST_ACCESS_ID
 GRIST_BASE_URL = RELY_GRIST_BASE_URL
 
 
-@update_command_info("/deal", "Добавить участника в сделку RELY (реплаем на сообщение)")
+@update_command_info(
+    "/deal",
+    "Добавить участника в сделку RELY (реплаем на сообщение)",
+    llm_help=(
+        "Добавляет вас участником сделки RELY с указанной суммой; сделка привязывается к сообщению, "
+        "на которое вы ответили.\n"
+        "Синтаксис: /deal сумма — ответом на сообщение в группе (не в личке и не на пересланное).\n"
+        "Кому доступно: все участники группы."
+    ),
+)
 @router.message(
     Command(commands=["deal"]),
     F.reply_to_message,
@@ -126,7 +135,15 @@ async def deal_command(message: types.Message, command: CommandObject, bot: Bot)
         await deal_service.send_error_notification(e, message)
 
 
-@update_command_info("/resolve", "Закрыть сделку RELY (можно реплаем на сообщение сделки)")
+@update_command_info(
+    "/resolve",
+    "Закрыть сделку RELY (можно реплаем на сообщение сделки)",
+    llm_help=(
+        "Закрывает сделку RELY; в случае успеха бот ставит на команду реакцию 👍.\n"
+        "Синтаксис: /resolve [пояснение] — в супергруппе; можно ответом на сообщение сделки.\n"
+        "Кому доступно: все участники группы."
+    ),
+)
 @router.message(
     Command(commands=["resolve"]),
     F.text,

@@ -359,9 +359,34 @@ def _log_feature_flags_stats(app_context):
     "Добавить пользователей в админы скайнета. запуск с параметрами /add_skynet_admin @user1 @user2 итд",
 )
 @update_command_info("/show_skynet_admin", "Показать админов скайнета")
-@update_command_info("/add_topic_admin", "Добавить админов топика. Использование: /add_topic_admin @user1 @user2")
-@update_command_info("/del_topic_admin", "Удалить админов топика. Использование: /del_topic_admin @user1 @user2")
-@update_command_info("/show_topic_admin", "Показать админов топика")
+@update_command_info(
+    "/add_topic_admin",
+    "Добавить админов топика. Использование: /add_topic_admin @user1 @user2",
+    llm_help=(
+        "Добавляет администраторов топика — только они могут заглушать, разглушать и удалять "
+        "сообщения в этом топике.\n"
+        "Синтаксис: /add_topic_admin @user1 @user2 — командой внутри нужного топика.\n"
+        "Кому доступно: администраторы чата."
+    ),
+)
+@update_command_info(
+    "/del_topic_admin",
+    "Удалить админов топика. Использование: /del_topic_admin @user1 @user2",
+    llm_help=(
+        "Убирает администраторов топика.\n"
+        "Синтаксис: /del_topic_admin @user1 @user2 — командой внутри нужного топика.\n"
+        "Кому доступно: администраторы чата."
+    ),
+)
+@update_command_info(
+    "/show_topic_admin",
+    "Показать админов топика",
+    llm_help=(
+        "Показывает администраторов этого топика.\n"
+        "Синтаксис: /show_topic_admin — командой внутри топика.\n"
+        "Кому доступно: администраторы чата и администраторы этого топика."
+    ),
+)
 @update_command_info(
     "/notify_join_request",
     "Оповещать о новом участнике, требующем подтверждения для присоединения. "
@@ -808,6 +833,12 @@ async def list_command_handler_topic(message: Message, command_info, session, ap
 @update_command_info(
     "/link_channel",
     "Привязать канал к пользователю. Отправьте команду от имени канала в чате. Бот должен быть админом канала.",
+    llm_help=(
+        "Привязывает канал к его владельцу — человеку, который создал канал.\n"
+        "Синтаксис: /link_channel — отправить в чате от имени канала («Отправлять как канал»).\n"
+        "Кому доступно: владелец канала; бот должен быть администратором канала.\n"
+        "Повторная команда отвязывает канал."
+    ),
 )
 @router.message(Command(commands=["link_channel"]))
 async def link_channel_handler(message: Message, bot: Bot, session, app_context=None):

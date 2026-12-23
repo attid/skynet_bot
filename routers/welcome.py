@@ -160,7 +160,13 @@ def create_emoji_captcha_keyboard(user_id, required_num):
     return keyboard
 
 
-@update_command_info("/delete_welcome", "Отключить сообщения приветствия")
+@update_command_info(
+    "/delete_welcome",
+    "Отключить сообщения приветствия",
+    llm_help=(
+        "Отключает приветствие нового участника.\nСинтаксис: /delete_welcome\nКому доступно: администраторы чата."
+    ),
+)
 @router.message(Command(commands=["delete_welcome"]))
 async def cmd_delete_welcome(
     message: Message,
@@ -191,7 +197,17 @@ async def cmd_delete_welcome(
 
 
 @update_command_info(
-    "/set_welcome", "Установить сообщение приветствия при входе. Шаблон на имя $$USER$$", 2, "welcome_messages"
+    "/set_welcome",
+    "Установить сообщение приветствия при входе. Шаблон на имя $$USER$$",
+    2,
+    "welcome_messages",
+    llm_help=(
+        "Устанавливает приветствие, которое получает новый участник при входе. $$USER$$ заменяется "
+        "на имя, $$COLOR$$ включает кнопку-капчу с цветными квадратами вместо обычной кнопки.\n"
+        "Синтаксис: /set_welcome текст приветствия. Без текста команда работает как /delete_welcome.\n"
+        "Кому доступно: администраторы чата.\n"
+        "Кнопка капчи видна только при включённом /set_captcha, текст кнопки задаёт /set_welcome_button."
+    ),
 )
 @router.message(Command(commands=["set_welcome"]))
 async def cmd_set_welcome(
@@ -228,7 +244,18 @@ async def cmd_set_welcome(
     await utils_service.delete_now(message)
 
 
-@update_command_info("/set_welcome_button", "Установить текст на кнопке капчи", 2, "welcome_button")
+@update_command_info(
+    "/set_welcome_button",
+    "Установить текст на кнопке капчи",
+    2,
+    "welcome_button",
+    llm_help=(
+        "Устанавливает текст на кнопке капчи в приветствии нового участника.\n"
+        "Синтаксис: /set_welcome_button текст\n"
+        "Кому доступно: администраторы чата.\n"
+        "Кнопка показывается только при включённом /set_captcha и пока в приветствии нет $$COLOR$$."
+    ),
+)
 @router.message(Command(commands=["set_welcome_button"]))
 async def cmd_set_welcome_button(
     message: Message,

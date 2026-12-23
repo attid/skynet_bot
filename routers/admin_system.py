@@ -230,7 +230,16 @@ async def cmd_sha256(message: Message):
     await message.reply(f"SHA-256: <code>{sha256_hash}</code>")
 
 
-@update_command_info("/sync", "Синхронизирует сообщение в чате с постом в канале")
+@update_command_info(
+    "/sync",
+    "Синхронизирует сообщение в чате с постом в канале",
+    llm_help=(
+        "Ответом на пересланный из канала пост публикует его копию в чате и связывает её с "
+        "оригиналом: у копии кнопка Edit на пост в канале, и бот хранит связь для обновления копии.\n"
+        "Синтаксис: /sync ответом на пересланный пост. Звёздочка в конце текста убирает кнопку.\n"
+        "Кому доступно: администраторы чата. Бот должен быть админом в канале."
+    ),
+)
 @router.message(Command(commands=["sync"]))
 async def cmd_sync_post(message: Message, bot: Bot, session: AsyncSession, app_context: AppContext, skyuser: SkyUser):
     if not await skyuser.is_admin():

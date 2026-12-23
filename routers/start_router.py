@@ -99,7 +99,16 @@ async def cmd_links(message: Message):
     await message.answer(links_msg, parse_mode=ParseMode.MARKDOWN)
 
 
-@update_command_info("/show_id", "Показать ID чата")
+@update_command_info(
+    "/show_id",
+    "Показать ID чата",
+    llm_help=(
+        "Показывает идентификаторы чата: chat_id, id топика (message_thread_id) и является ли "
+        "сообщение частью топика.\n"
+        "Синтаксис: /show_id\n"
+        "Кому доступно: все."
+    ),
+)
 @router.message(Command(commands=["show_id"]))
 async def cmd_show_id(message: Message):
     await message.answer(

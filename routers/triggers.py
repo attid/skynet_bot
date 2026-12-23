@@ -88,7 +88,16 @@ def build_menu(chat_id: int, triggers: list[Trigger], page: int = 0) -> InlineKe
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-@update_command_info("/triggers", "Меню хештег-триггеров чата (видно только вызвавшему)")
+@update_command_info(
+    "/triggers",
+    "Меню хештег-триггеров чата (видно только вызвавшему)",
+    llm_help=(
+        "Открывает меню хештег-триггеров чата — действий, которые бот выполняет, когда в сообщении "
+        "есть хештег. Меню видно только тому, кто его вызвал.\n"
+        "Синтаксис: /triggers\n"
+        "Кому доступно: все, только в группах."
+    ),
+)
 @router.message(Command(commands=["triggers"]), F.chat.type != ChatType.PRIVATE)
 async def cmd_triggers(message: Message, app_context: AppContext) -> None:
     """Show the trigger menu only to the caller and remove the command message."""

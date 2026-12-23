@@ -454,7 +454,16 @@ async def channel_post(message: Message, bot: Bot, app_context: AppContext):
             )
 
 
-@update_command_info("/poll", "Создать голование с учетом веса голосов, надо слать в ответ на стандартное голосование")
+@update_command_info(
+    "/poll",
+    "Создать голование с учетом веса голосов, надо слать в ответ на стандартное голосование",
+    llm_help=(
+        "Создаёт голосование с учётом веса голосов: ответом на обычное голосование Telegram бот "
+        "делает из него взвешенное, где голос участника весит столько, сколько у него активов.\n"
+        "Синтаксис: /poll ответом на голосование.\n"
+        "Кому доступно: все. В чатах без подключённого голосования создаётся обычный опрос."
+    ),
+)
 @router.message(Command(commands=["poll"]))
 async def cmd_poll(message: Message, bot: Bot, app_context: AppContext):
     if not app_context or not app_context.poll_service:
@@ -490,6 +499,11 @@ async def cmd_poll(message: Message, bot: Bot, app_context: AppContext):
 @update_command_info(
     "/poll_replace_text",
     "Заменить в спец голосовании текст на предлагаемый далее. Использовать /poll_replace_text new_text",
+    llm_help=(
+        "Заменяет вопрос спец голосования (созданного через /poll) на новый текст.\n"
+        "Синтаксис: /poll_replace_text новый текст — ответом на спец голосование.\n"
+        "Кому доступно: все. Если опрос завершён, текст не меняется."
+    ),
 )
 @router.message(Command(commands=["poll_replace_text"]))
 async def cmd_poll_rt(message: Message, app_context: AppContext):
@@ -510,7 +524,16 @@ async def cmd_poll_rt(message: Message, app_context: AppContext):
         await message.answer("Требуется в ответ на голосование")
 
 
-@update_command_info("/poll_close", "Закрыть голосование. после этого нельзя голосовать или менять его.")
+@update_command_info(
+    "/poll_close",
+    "Закрыть голосование. после этого нельзя голосовать или менять его.",
+    llm_help=(
+        "Закрывает голосование: после этого голосовать и менять его нельзя.\n"
+        "Синтаксис: /poll_close ответом на голосование или на пересланное из канала. "
+        "То же делают /poll_stop и /apoll_stop.\n"
+        "Кому доступно: все."
+    ),
+)
 @router.message(Command(commands=["poll_close"]))
 @router.message(Command(commands=["poll_stop"]))
 @router.message(Command(commands=["apoll_stop"]))
@@ -544,6 +567,12 @@ async def cmd_poll_close(message: Message, bot: Bot, app_context: AppContext):
     "/poll_check",
     "Проверить кто не голосовал. Слать в ответ на спец голосование. "
     "'кто молчит', 'найди молчунов', 'найди безбилетника'",
+    llm_help=(
+        "Показывает, кто ещё не голосовал или не проголосовал во взвешенном голосовании "
+        "(ищет «молчунов»), и упоминает этих участников.\n"
+        "Синтаксис: /poll_check ответом на спец голосование или на пересланное из канала голосование.\n"
+        "Кому доступно: все."
+    ),
 )
 @router.message(Command(commands=["poll_check"]))
 async def cmd_poll_check(message: Message, app_context: AppContext):
@@ -712,7 +741,16 @@ async def _recalculate_votes(app_context: AppContext):
     return vote_list
 
 
-@update_command_info("/poll_reload_vote", "Перечитать голоса из блокчейна")
+@update_command_info(
+    "/poll_reload_vote",
+    "Перечитать голоса из блокчейна",
+    llm_help=(
+        "Перечитывает веса голосов из блокчейна и обновляет их у бота. Нужно перед /poll_recount, "
+        "если веса устарели.\n"
+        "Синтаксис: /poll_reload_vote\n"
+        "Кому доступно: только админы Скайнет."
+    ),
+)
 @router.message(Command(commands=["poll_reload_vote"]))
 async def cmd_poll_reload_vote_handler(
     message: Message,
@@ -745,7 +783,15 @@ async def cmd_poll_reload_vote_handler(
 
 
 @update_command_info(
-    "/poll_recount", "Пересчитать веса в опросе по актуальным весам (ответ на пересланный из канала опрос или ссылка)"
+    "/poll_recount",
+    "Пересчитать веса в опросе по актуальным весам (ответ на пересланный из канала опрос или ссылка)",
+    llm_help=(
+        "Пересчитывает веса во взвешенном голосовании по актуальным весам и обновляет сообщение "
+        "с результатами.\n"
+        "Синтаксис: /poll_recount ответом на пересланный из канала опрос или /poll_recount "
+        "https://t.me/c/…/… ссылкой на него.\n"
+        "Кому доступно: только админы Скайнет."
+    ),
 )
 @router.message(Command(commands=["poll_recount"]))
 async def cmd_poll_recount_handler(
@@ -844,7 +890,17 @@ async def cmd_poll_recount_handler(
     await message.reply(html.escape(text))
 
 
-@update_command_info("/apoll", "Создает голосование в Ассоциации")
+@update_command_info(
+    "/apoll",
+    "Создает голосование в Ассоциации",
+    llm_help=(
+        "Создаёт голосование Ассоциации (MTLA): ответом на обычное голосование бот копирует его "
+        "в Google-таблицу и публикует новый опрос со ссылкой на неё, куда записываются голоса "
+        "участников Ассоциации.\n"
+        "Синтаксис: /apoll ответом на голосование.\n"
+        "Кому доступно: все."
+    ),
+)
 @router.message(Command(commands=["apoll"]))
 async def cmd_apoll(message: Message, app_context: AppContext):
     if (
@@ -937,7 +993,15 @@ async def cmd_poll_answer_handler(poll: PollAnswer, session: AsyncSession, bot: 
             )
 
 
-@update_command_info("/apoll_check", "Проверка голосования в Ассоциации")
+@update_command_info(
+    "/apoll_check",
+    "Проверка голосования в Ассоциации",
+    llm_help=(
+        "Проверяет голосование Ассоциации: показывает промежуточный итог и делегатов по таблице опроса.\n"
+        "Синтаксис: /apoll_check ответом на голосование, созданное через /apoll.\n"
+        "Кому доступно: все."
+    ),
+)
 @router.message(Command(commands=["apoll_check"]))
 async def cmd_apoll_check_handler(message: Message, app_context: AppContext):
     if not app_context or not app_context.poll_service or not app_context.gspread_service:

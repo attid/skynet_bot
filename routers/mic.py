@@ -98,7 +98,16 @@ def _get_lock(key: tuple[int, int, int]) -> asyncio.Lock:
     return lock
 
 
-@update_command_info("/mic", "Создать микрофон-сессию: /mic <тема>")
+@update_command_info(
+    "/mic",
+    "Создать микрофон-сессию: /mic <тема>",
+    llm_help=(
+        "Создаёт «микрофон» — карточку с темой и кнопкой «Взять»: участник нажимает её, когда хочет "
+        "говорить, и освобождает микрофон, когда закончил.\n"
+        "Синтаксис: /mic тема\n"
+        "Кому доступно: все."
+    ),
+)
 @router.message(Command(commands=["mic"]))
 async def cmd_mic(message: Message) -> None:
     text = message.text or ""
