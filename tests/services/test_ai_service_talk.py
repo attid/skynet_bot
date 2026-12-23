@@ -114,6 +114,7 @@ async def test_ai_service_talk_passes_the_tools_of_the_chat(monkeypatch):
     tools = mock_talk.call_args[1]["tools"]
     assert [tool.name for tool in tools] == ["find_command", "get_chat_settings"]
     assert tools[0].handler({"query": "fee"})["commands"][0]["name"] == "/fee"
+    assert callable(mock_talk.call_args[1]["review"])
 
 
 @pytest.mark.asyncio
@@ -125,3 +126,4 @@ async def test_ai_service_talk_sends_no_tools_without_a_registry(monkeypatch):
     await AIService().talk(123, "привет")
 
     assert "tools" not in mock_talk.call_args[1]
+    assert "review" not in mock_talk.call_args[1]

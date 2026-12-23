@@ -638,3 +638,98 @@ async def test_without_tools_the_turn_goes_as_before(fake_redis, model_calls):
 
     assert model_calls[0]["extra_body"] == SEARCH_BODY
     assert open_ai_tools.TOOLS_HINT not in model_calls[0]["messages"][0]["content"]
+
+
+def test_clickable_commands_keep_the_commands_plain_and_the_bullets_bullets():
+    text = (
+        "* `/set_no_first_link` — удаляет ссылку\n"
+        "  *жирный* текст и `/poll_check` в предложении\n"
+        "`/mute @user 1h` — срок\n"
+        "```xdr```\n"
+        "* *полужирный с пробелом*"
+    )
+
+    assert open_ai_tools._clickable_commands(text) == (
+        "• /set_no_first_link — удаляет ссылку\n"
+        "  *жирный* текст и /poll_check в предложении\n"
+        "/mute @user 1h — срок\n"
+        "```xdr```\n"
+        "• *полужирный с пробелом*"
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_answer_keeps_its_commands_clickable(fake_redis, monkeypatch):
+    client = FakeClient("* `/fee` — комиссия")
+    monkeypatch.setattr(open_ai_tools, "aclient", client)
+
+    answer = await open_ai_tools.talk(CHAT_ID, "вопрос")
+
+    assert answer == "• /fee — комиссия"
+    stored = [record["content"] for record in fake_redis.records() if record["role"] == "assistant"]
+    assert stored == ["• /fee — комиссия"]
+
+
+@pytest.mark.asyncio
+async def test_an_answer_with_a_missing_command_is_corrected_once(fake_redis, monkeypatch):
+    seen = []
+
+    def review(text):
+        seen.append(text)
+        return "Исправь /set_wrong" if "/set_wrong" in text else None
+
+    client = FakeClient(_calling(FakeToolCall("echo", "{}")), "Включи /set_wrong", "Включи /set_captcha")
+    monkeypatch.setattr(open_ai_tools, "aclient", client)
+
+    answer = await open_ai_tools.talk(CHAT_ID, "вопрос", tools=[_echo_tool()], review=review)
+
+    assert answer == "Включи /set_captcha"
+    assert seen == ["Включи /set_wrong", "Включи /set_captcha"]
+    correction = client.calls[2]
+    # The tools stay at hand for the correction, the history keeps the corrected text only
+    assert _local_tools(correction) == ["echo"]
+    assert [message["role"] for message in correction["messages"]] == [
+        "system",
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "user",
+    ]
+    assert correction["messages"][-2:] == [
+        {"role": "assistant", "content": "Включи /set_wrong"},
+        {"role": "user", "content": "Исправь /set_wrong"},
+    ]
+    stored = [record["content"] for record in fake_redis.records() if record["role"] == "assistant"]
+    assert stored == ["Включи /set_captcha"]
+
+
+@pytest.mark.asyncio
+async def test_the_correction_is_asked_once_and_then_the_answer_goes_as_is(fake_redis, monkeypatch):
+    seen = []
+
+    def review(text):
+        seen.append(text)
+        return "Исправь" if "/set_wrong" in text else None
+
+    client = FakeClient(_calling(FakeToolCall("echo", "{}")), "Плохо /set_wrong", "Всё ещё /set_wrong")
+    monkeypatch.setattr(open_ai_tools, "aclient", client)
+
+    answer = await open_ai_tools.talk(CHAT_ID, "вопрос", tools=[_echo_tool()], review=review)
+
+    assert answer == "Всё ещё /set_wrong"
+    assert len(client.calls) == 3
+    assert seen == ["Плохо /set_wrong", "Всё ещё /set_wrong"]
+
+
+@pytest.mark.asyncio
+async def test_the_answer_is_not_reviewed_when_no_tool_was_called(fake_redis, monkeypatch):
+    def review(text):
+        raise AssertionError("the review must not run without a tool call")
+
+    client = FakeClient("Просто ответ")
+    monkeypatch.setattr(open_ai_tools, "aclient", client)
+
+    answer = await open_ai_tools.talk(CHAT_ID, "вопрос", tools=[_echo_tool()], review=review)
+
+    assert answer == "Просто ответ"

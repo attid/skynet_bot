@@ -534,11 +534,14 @@ class AIService:
     async def talk(self, chat_id, text, gpt4=False, googleit=False, context=None):
         from other.open_ai_tools import talk
         from services import app_context as app_context_module
-        from services.llm_tools import dialogue_tools
+        from services.llm_tools import answer_review, dialogue_tools
 
         # Read on every call: the context built at startup replaces the module default
-        tools = dialogue_tools(app_context_module.app_context, chat_id)
-        extra = {"tools": tools} if tools else {}
+        app_ctx = app_context_module.app_context
+        tools = dialogue_tools(app_ctx, chat_id)
+        extra: dict[str, Any] = {"tools": tools} if tools else {}
+        if tools:
+            extra["review"] = answer_review(app_ctx.command_registry)
         return await talk(chat_id, text, gpt_maxi=gpt4, googleit=googleit, context=context, **extra)
 
     async def tag_answer(self, answer_key, message_id):

@@ -2,6 +2,7 @@ import asyncio
 import inspect
 import json
 import random
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, date
@@ -31,9 +32,16 @@ WEB_SEARCH_TOOL = {"type": "openrouter:web_search", "parameters": {"max_results"
 WEB_SEARCH_HINT = "Пользователь просит найти актуальную информацию в интернете — обязательно воспользуйся поиском."
 # Local tools of a dialogue turn: the model asks for one, the bot answers, the model is asked again.
 TOOLS_HINT = (
-    "Свои команды и настройки чата узнавай через инструменты и называй команды из их ответов, ничего не выполняй сам."
+    "Свои команды и настройки чата узнавай через инструменты и называй команды из их ответов точно, "
+    "в том же виде, ничего не выполняй сам. Команды пиши простым текстом, без апострофов и звёздочек, "
+    "чтобы их можно было нажать. Списки оформляй точкой «•», а не звёздочкой."
 )
 TOOL_ROUNDS = 2
+# The model is asked to fix an answer that names commands the bot lacks at most this many times.
+ANSWER_CORRECTIONS = 1
+# Legacy Markdown cannot nest entities: a command in backticks and the asterisk of a list break it.
+_CODED_COMMAND = re.compile(r"`(/[@\w][^`\n]*)`")
+_ASTERISK_BULLET = re.compile(r"^(\s*)\*[ \t]+", re.MULTILINE)
 redis = Redis.from_url(config.redis_url)
 openai_key = config.openai_key.get_secret_value()
 enc = tiktoken.encoding_for_model("gpt-3.5-turbo")
@@ -258,11 +266,13 @@ async def talk(
     googleit=False,
     context: TalkContext | None = None,
     tools: list[LlmTool] | None = None,
+    review: Callable[[str], str | None] | None = None,
 ) -> TalkAnswer:
     """One dialogue turn: the user text with its reply context is stored, then sent to the model.
 
     The model may search the web; the pages it cites come back in ``sources``. With ``tools``
-    it may also call the bot's local tools before answering.
+    it may also call the bot's local tools before answering, and ``review`` then gets the answer
+    to ask for one correction.
     """
     author = context.author if context else None
     web_search = WEB_SEARCH_ON_EVERY_TURN or googleit
@@ -275,7 +285,7 @@ async def talk(
         msg = compose_talk_message(msg, context)
         question_key = await save_to_redis(chat_id, msg, author=author)
         messages = [{"role": "user", "content": f"{_system_prompt(hint)}\n\n{msg}"}]
-        text, sources = await _answer(TALK_MAXI_MODEL, messages, _web_search_body(web_search), tools, chat_id)
+        text, sources = await _answer(TALK_MAXI_MODEL, messages, _web_search_body(web_search), tools, chat_id, review)
     else:
         records = await _load_history(chat_id)
         msg = compose_talk_message(msg, context, last_answer_id=last_answer_message_id(records))
@@ -284,8 +294,9 @@ async def talk(
         records.append(question)
         msg_data = _trim_history(_for_model(records))
         msg_data.insert(0, {"role": "system", "content": _system_prompt(hint)})
-        text, sources = await _answer(TALK_MODEL, msg_data, _web_search_body(web_search), tools, chat_id)
+        text, sources = await _answer(TALK_MODEL, msg_data, _web_search_body(web_search), tools, chat_id, review)
     if text:
+        text = _clickable_commands(text)
         return TalkAnswer(text, await save_to_redis(chat_id, text, is_answer=True), sources)
     else:
         # Drop the question of this very turn: the newest record of a busy chat may be someone else's.
@@ -303,12 +314,27 @@ async def talk_open_ai_list_models(name_filter):
 
 
 async def _answer(
-    model: str, messages: list[dict], extra_body: dict, tools: list[LlmTool] | None, chat_id
+    model: str,
+    messages: list[dict],
+    extra_body: dict,
+    tools: list[LlmTool] | None,
+    chat_id,
+    review: Callable[[str], str | None] | None = None,
 ) -> tuple[str | None, list[dict]]:
     """The answer of one request, with the tool exchange in front of it when tools are given."""
     if tools:
-        return await _chat_with_tools(model, messages, extra_body, tools, chat_id)
+        return await _chat_with_tools(model, messages, extra_body, tools, chat_id, review)
     return await _chat_completion(model, messages, extra_body)
+
+
+def _clickable_commands(text: str) -> str:
+    """The answer as Telegram shows it right: commands stay plain, list bullets stay bullets.
+
+    Legacy Markdown cannot nest one entity in another: a command in backticks inside a "bold"
+    line of an asterisk list is shown with all its marks, and the command cannot be tapped.
+    The backticks around commands go, the asterisk bullets become «•».
+    """
+    return _ASTERISK_BULLET.sub(r"\1• ", _CODED_COMMAND.sub(r"\1", text))
 
 
 async def _send(model: str, messages: list[dict], extra_body: dict | None = None) -> ChatCompletionMessage | None:
@@ -346,41 +372,56 @@ async def _chat_completion(
 
 
 async def _chat_with_tools(
-    model: str, messages: list[dict], extra_body: dict, tools: list[LlmTool], chat_id
+    model: str,
+    messages: list[dict],
+    extra_body: dict,
+    tools: list[LlmTool],
+    chat_id,
+    review: Callable[[str], str | None] | None = None,
 ) -> tuple[str | None, list[dict]]:
     """One chat request with local tools: every tool call of the model is answered, then it is asked again.
 
     ``messages`` grows by the tool exchange of this turn and is not stored afterwards.
-    After ``TOOL_ROUNDS`` the model is asked once more without the local tools.
+    After ``TOOL_ROUNDS`` the model is asked once more without the local tools. When a tool was
+    called, ``review`` gets the answer and may ask for one correction.
     """
     handlers = {tool.name: tool for tool in tools}
     server_tools = list(extra_body.get("tools", []))
-    for round_no in range(TOOL_ROUNDS + 1):
-        last_round = round_no == TOOL_ROUNDS
-        with_tools = server_tools if last_round else [*server_tools, *(tool.schema() for tool in tools)]
-        message = await _send(model, messages, {**extra_body, "tools": with_tools})
+    with_tools = [*server_tools, *(tool.schema() for tool in tools)]
+    rounds = corrections = 0
+    while True:
+        last_round = rounds >= TOOL_ROUNDS
+        message = await _send(model, messages, {**extra_body, "tools": server_tools if last_round else with_tools})
         if message is None:
             return None, []
         calls = getattr(message, "tool_calls", None) or []
-        if not calls or last_round:
-            return message.content, _sources(message)
-        messages.append(
-            {
-                "role": "assistant",
-                "content": message.content or "",
-                "tool_calls": [call.model_dump(exclude_none=True) for call in calls],
-            }
-        )
-        for call in calls:
-            result = await _run_tool(handlers, call)
-            logger.info(
-                f"llm tool {call.function.name} in chat {chat_id}: "
-                f"{call.function.arguments} -> {json.dumps(result, ensure_ascii=False)[:200]}"
-            )
+        if calls and not last_round:
+            rounds += 1
             messages.append(
-                {"role": "tool", "tool_call_id": call.id or "", "content": json.dumps(result, ensure_ascii=False)}
+                {
+                    "role": "assistant",
+                    "content": message.content or "",
+                    "tool_calls": [call.model_dump(exclude_none=True) for call in calls],
+                }
             )
-    return None, []
+            for call in calls:
+                result = await _run_tool(handlers, call)
+                logger.info(
+                    f"llm tool {call.function.name} in chat {chat_id}: "
+                    f"{call.function.arguments} -> {json.dumps(result, ensure_ascii=False)[:200]}"
+                )
+                messages.append(
+                    {"role": "tool", "tool_call_id": call.id or "", "content": json.dumps(result, ensure_ascii=False)}
+                )
+            continue
+        correction = review(message.content) if review is not None and rounds else None
+        if correction is not None and corrections < ANSWER_CORRECTIONS:
+            corrections += 1
+            logger.warning(f"llm answer in chat {chat_id} names missing commands: {correction}")
+            messages.append({"role": "assistant", "content": message.content or ""})
+            messages.append({"role": "user", "content": correction})
+            continue
+        return message.content, _sources(message)
 
 
 async def _run_tool(handlers: dict[str, LlmTool], call) -> object:

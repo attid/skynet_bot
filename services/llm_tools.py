@@ -7,6 +7,7 @@ Telegram is never asked: chat titles come from what the bot has already stored.
 
 import json
 import re
+from collections.abc import Callable
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -55,6 +56,13 @@ GET_CHAT_SETTINGS_PARAMETERS = {
     "properties": {"chat_id": {"type": "integer", "description": "ID чата из list_admin_chats; в группе не нужен"}},
 }
 NO_ARGUMENTS = {"type": "object", "properties": {}}
+ANSWER_REVIEW_PROMPT = (
+    "В твоём ответе есть несуществующие команды: {unknown}. Таких команд у бота нет. "
+    "Напиши ответ заново, заменив их настоящими командами (найди их через инструменты) или убрав. "
+    "Больше ничего не меняй."
+)
+# A command the answer names: "/name" or "/name@bot" standing alone, not a path, url or date.
+_COMMAND_MENTION = re.compile(r"(?<![\w/@])/([a-z][a-z0-9_]{2,})(?:@[a-z0-9_]+)?(?![\w/])", re.IGNORECASE)
 
 _WORD = re.compile(r"[a-zа-яё0-9]+", re.IGNORECASE)
 
@@ -171,6 +179,24 @@ async def list_admin_chats(db_service: Any, user_id: int, arguments: dict) -> di
             continue
         chats.append({"chat_id": chat_id, "title": await _stored_title(db_service, chat_id)})
     return {"chats": chats}
+
+
+def answer_review(registry: Any) -> Callable[[str], str | None] | None:
+    """A review of the final answer: the correction the model gets when it names a command the bot lacks.
+
+    ``None`` until the registry exists.
+    """
+    if registry is None:
+        return None
+
+    def review(text: str | None) -> str | None:
+        known = {command.name.lstrip("/").lower() for command in registry.get_all_commands().values()}
+        unknown = sorted({name.lower() for name in _COMMAND_MENTION.findall(text or "")} - known)
+        if not unknown:
+            return None
+        return ANSWER_REVIEW_PROMPT.format(unknown=", ".join(f"/{name}" for name in unknown))
+
+    return review
 
 
 def _words(text: str) -> list[str]:

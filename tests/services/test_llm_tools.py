@@ -9,7 +9,7 @@ from other.constants import BotValueTypes
 from services.command_registry_service import CommandRegistryService, get_pending_commands
 from services.config_service import ConfigService
 from services.feature_flags import FEATURE_TO_ENUM, FeatureFlagsService
-from services.llm_tools import dialogue_tools, find_command, get_chat_settings
+from services.llm_tools import answer_review, dialogue_tools, find_command, get_chat_settings
 from tests.fakes import FakeConfigRepositoryProtocol, FakeDatabaseService
 
 CHAT_ID = -100123
@@ -313,3 +313,22 @@ async def test_private_chat_without_a_database_gets_no_admin_chats():
 
     assert list(tools) == ["find_command", "get_chat_settings"]
     assert "error" in await tools["get_chat_settings"].handler({"chat_id": MY_CHAT})
+
+
+def test_answer_review_asks_to_correct_the_commands_the_bot_lacks():
+    review = answer_review(_context().command_registry)
+
+    assert review("Включите /set_captcha, /fee или /balance@myMTLbot.") is None
+    assert review("Включите /set_join_request_captcha, /Set_Captcha и /no_such_command@bot") == (
+        "В твоём ответе есть несуществующие команды: /no_such_command, /set_join_request_captcha. "
+        "Таких команд у бота нет. Напиши ответ заново, заменив их настоящими командами "
+        "(найди их через инструменты) или убрав. Больше ничего не меняй."
+    )
+
+
+def test_answer_review_ignores_what_is_not_a_command():
+    review = answer_review(_context().command_registry)
+
+    assert review("https://t.me/c/1234567890/42, дата 22/12/2026, путь /usr/bin, команда /tr") is None
+    assert review(None) is None
+    assert answer_review(None) is None
