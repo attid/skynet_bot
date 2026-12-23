@@ -1,17 +1,21 @@
-"""Local tools of the dialogue model over the real registry and feature flags."""
+"""Local tools of the dialogue model over the real registry, feature flags and a fake database."""
 
+import json
 from types import SimpleNamespace
 
+import pytest
 
 from other.constants import BotValueTypes
 from services.command_registry_service import CommandRegistryService, get_pending_commands
 from services.config_service import ConfigService
 from services.feature_flags import FEATURE_TO_ENUM, FeatureFlagsService
 from services.llm_tools import dialogue_tools, find_command, get_chat_settings
-from tests.fakes import FakeConfigRepositoryProtocol
+from tests.fakes import FakeConfigRepositoryProtocol, FakeDatabaseService
 
 CHAT_ID = -100123
 OTHER_CHAT = -100999
+USER_ID = 900
+MY_CHAT = -100200
 COMMANDS = {
     "/set_captcha": {
         "info": "Включает капчу",
@@ -39,6 +43,20 @@ def _context(commands=COMMANDS) -> SimpleNamespace:
     )
 
 
+def _private_context() -> SimpleNamespace:
+    """The context of a private chat: the same services plus the database."""
+    context = _context()
+    context.db_service = FakeDatabaseService()
+    return context
+
+
+async def _seed_admins(db_service) -> None:
+    """The user administers MY_CHAT; somebody else administers OTHER_CHAT."""
+    await db_service.save_bot_value(MY_CHAT, BotValueTypes.Admins, json.dumps([USER_ID, 777]))
+    await db_service.save_bot_value(OTHER_CHAT, BotValueTypes.Admins, json.dumps([777]))
+    db_service.set_chat(MY_CHAT, "Monte Libero")
+
+
 def _find(context: SimpleNamespace, query: str, chat_id: int = CHAT_ID) -> dict:
     return find_command(
         context.command_registry, context.feature_flags, context.config_service, chat_id, {"query": query}
@@ -50,8 +68,16 @@ def _names(result: dict) -> list[str]:
     return [command["name"] for command in result["commands"]]
 
 
-def _settings(context: SimpleNamespace, chat_id: int = CHAT_ID) -> dict:
-    return get_chat_settings(context.command_registry, context.feature_flags, context.config_service, chat_id, {})
+async def _settings(context: SimpleNamespace, chat_id: int = CHAT_ID, arguments: dict | None = None) -> dict:
+    return await get_chat_settings(
+        context.command_registry,
+        context.feature_flags,
+        context.config_service,
+        None,
+        chat_id,
+        None,
+        arguments or {},
+    )
 
 
 def test_the_name_outranks_the_text():
@@ -144,11 +170,12 @@ def test_an_unreadable_parameter_does_not_hide_the_setting():
     assert _find(context, "капчу")["commands"][0]["state"] == {"feature": "captcha", "enabled": True}
 
 
-def test_settings_table_lists_every_setting_with_its_command():
+@pytest.mark.asyncio
+async def test_settings_table_lists_every_setting_with_its_command():
     context = _context()
     context.feature_flags.enable(CHAT_ID, "captcha")
 
-    result = _settings(context)
+    result = await _settings(context)
 
     assert result["full_settings_command"] == "/admin"
     assert [entry["feature"] for entry in result["settings"]] == list(FEATURE_TO_ENUM)
@@ -170,19 +197,21 @@ def test_settings_table_lists_every_setting_with_its_command():
     assert by_feature["selfmod"] == {"feature": "selfmod", "enabled": False}
 
 
-def test_enabled_setting_shows_its_parameter_in_the_table():
+@pytest.mark.asyncio
+async def test_enabled_setting_shows_its_parameter_in_the_table():
     context = _context()
     context.config_service.save_value(CHAT_ID, BotValueTypes.NotifyJoin, "-100555")
 
-    by_feature = {entry["feature"]: entry for entry in _settings(context)["settings"]}
+    by_feature = {entry["feature"]: entry for entry in (await _settings(context))["settings"]}
 
     assert by_feature["notify_join"]["value"] == "-100555"
 
 
-def test_no_admin_panel_no_hint():
+@pytest.mark.asyncio
+async def test_no_admin_panel_no_hint():
     commands = {name: data for name, data in COMMANDS.items() if name != "/admin"}
 
-    assert "full_settings_command" not in _settings(_context(commands))
+    assert "full_settings_command" not in await _settings(_context(commands))
 
 
 def test_no_tools_until_the_registry_and_the_flags_exist():
@@ -190,14 +219,15 @@ def test_no_tools_until_the_registry_and_the_flags_exist():
     assert dialogue_tools(SimpleNamespace(command_registry=CommandRegistryService()), CHAT_ID) == []
 
 
-def test_the_tools_of_a_chat_answer_through_their_handlers():
+@pytest.mark.asyncio
+async def test_the_tools_of_a_chat_answer_through_their_handlers():
     tools = dialogue_tools(_context(), CHAT_ID)
     by_name = {tool.name: tool for tool in tools}
 
     assert [tool.name for tool in tools] == ["find_command", "get_chat_settings"]
     assert [tool.schema()["type"] for tool in tools] == ["function", "function"]
     assert by_name["find_command"].handler({"query": "капчу"})["commands"][0]["name"] == "/set_captcha"
-    assert len(by_name["get_chat_settings"].handler({})["settings"]) == len(FEATURE_TO_ENUM)
+    assert len((await by_name["get_chat_settings"].handler({}))["settings"]) == len(FEATURE_TO_ENUM)
 
 
 def test_tools_work_without_a_config_service():
@@ -210,13 +240,76 @@ def test_tools_work_without_a_config_service():
     assert tools[0].handler({"query": "капчу"})["commands"][0]["state"] == {"feature": "captcha", "enabled": True}
 
 
-def test_join_request_captcha_is_registered_as_the_switch_of_its_setting():
-    """The decorator links the command to its flag, so the settings table names it and inline shows its state."""
+@pytest.mark.asyncio
+async def test_join_request_captcha_is_registered_as_the_switch_of_its_setting():
+    """The decorator links the command to its flag: the settings table names it, inline shows its state."""
     import routers.multi_handler  # noqa: F401  (the decorators register the commands at import)
 
     pending = get_pending_commands()["/join_request_captcha"]
     assert (pending["cmd_type"], pending["cmd_list"]) == (1, "join_request_captcha")
 
-    settings = _settings(_context({"/join_request_captcha": pending}))["settings"]
+    settings = (await _settings(_context({"/join_request_captcha": pending})))["settings"]
     by_feature = {entry["feature"]: entry for entry in settings}
     assert by_feature["join_request_captcha"]["command"] == "/join_request_captcha"
+
+
+@pytest.mark.asyncio
+async def test_private_chat_gets_the_admin_chats_of_the_user_with_stored_titles():
+    context = _private_context()
+    await _seed_admins(context.db_service)
+    context.db_service.set_chat(OTHER_CHAT, "Чужой чат")
+
+    tools = {tool.name: tool for tool in dialogue_tools(context, USER_ID)}
+
+    assert list(tools) == ["find_command", "get_chat_settings", "list_admin_chats"]
+    assert await tools["list_admin_chats"].handler({}) == {"chats": [{"chat_id": MY_CHAT, "title": "Monte Libero"}]}
+
+
+@pytest.mark.asyncio
+async def test_a_chat_without_a_stored_title_comes_by_id_and_inaccessible_chats_are_skipped():
+    context = _private_context()
+    untitled, lost = -100300, -100400
+    for chat_id in (MY_CHAT, untitled, lost):
+        await context.db_service.save_bot_value(chat_id, BotValueTypes.Admins, json.dumps([USER_ID]))
+    await context.db_service.save_bot_value(0, BotValueTypes.Inaccessible, json.dumps([lost]))
+
+    tools = {tool.name: tool for tool in dialogue_tools(context, USER_ID)}
+
+    assert await tools["list_admin_chats"].handler({}) == {
+        "chats": [{"chat_id": untitled, "title": None}, {"chat_id": MY_CHAT, "title": None}]
+    }
+
+
+@pytest.mark.asyncio
+async def test_settings_of_another_chat_come_only_from_the_users_admin_chats():
+    context = _private_context()
+    await _seed_admins(context.db_service)
+    context.feature_flags.enable(MY_CHAT, "captcha")
+    tools = {tool.name: tool for tool in dialogue_tools(context, USER_ID)}
+
+    mine = await tools["get_chat_settings"].handler({"chat_id": str(MY_CHAT)})
+    assert mine["chat_id"] == MY_CHAT
+    assert {entry["feature"]: entry for entry in mine["settings"]}["captcha"]["enabled"] is True
+    assert "error" in await tools["get_chat_settings"].handler({"chat_id": OTHER_CHAT})
+    assert "error" in await tools["get_chat_settings"].handler({"chat_id": "Monte Libero"})
+    # Without the argument the private chat itself is meant
+    assert (await tools["get_chat_settings"].handler({}))["chat_id"] == USER_ID
+
+
+@pytest.mark.asyncio
+async def test_group_chat_keeps_two_tools_and_its_own_settings_only():
+    context = _private_context()
+    await _seed_admins(context.db_service)
+    tools = {tool.name: tool for tool in dialogue_tools(context, MY_CHAT)}
+
+    assert list(tools) == ["find_command", "get_chat_settings"]
+    assert "error" in await tools["get_chat_settings"].handler({"chat_id": OTHER_CHAT})
+    assert (await tools["get_chat_settings"].handler({}))["chat_id"] == MY_CHAT
+
+
+@pytest.mark.asyncio
+async def test_private_chat_without_a_database_gets_no_admin_chats():
+    tools = {tool.name: tool for tool in dialogue_tools(_context(), USER_ID)}
+
+    assert list(tools) == ["find_command", "get_chat_settings"]
+    assert "error" in await tools["get_chat_settings"].handler({"chat_id": MY_CHAT})

@@ -607,6 +607,18 @@ async def test_model_failure_after_a_tool_call_drops_the_turn(fake_redis, monkey
 
 
 @pytest.mark.asyncio
+async def test_a_tool_handler_may_be_a_coroutine(fake_redis, monkeypatch):
+    async def slow(arguments: dict) -> dict:
+        return {"slow": True}
+
+    client = FakeClient(_calling(FakeToolCall("echo", "{}")), "Готово")
+    monkeypatch.setattr(open_ai_tools, "aclient", client)
+
+    assert await open_ai_tools.talk(CHAT_ID, "вопрос", tools=[_echo_tool(slow)]) == "Готово"
+    assert client.calls[1]["messages"][-1]["content"] == '{"slow": true}'
+
+
+@pytest.mark.asyncio
 async def test_gpt_maxi_mode_answers_tool_calls_too(fake_redis, monkeypatch):
     client = FakeClient(_calling(FakeToolCall("echo", "{}")), "Ответ без истории")
     monkeypatch.setattr(open_ai_tools, "aclient", client)

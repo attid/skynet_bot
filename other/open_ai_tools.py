@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import json
 import random
 from collections.abc import Callable
@@ -79,6 +80,7 @@ class LlmTool:
     description: str
     # JSON schema of the arguments object
     parameters: dict
+    # Returns JSON-ready data, or an awaitable of it when the tool reads a store
     handler: Callable[[dict], object]
 
     def schema(self) -> dict:
@@ -370,7 +372,7 @@ async def _chat_with_tools(
             }
         )
         for call in calls:
-            result = _run_tool(handlers, call)
+            result = await _run_tool(handlers, call)
             logger.info(
                 f"llm tool {call.function.name} in chat {chat_id}: "
                 f"{call.function.arguments} -> {json.dumps(result, ensure_ascii=False)[:200]}"
@@ -381,7 +383,7 @@ async def _chat_with_tools(
     return None, []
 
 
-def _run_tool(handlers: dict[str, LlmTool], call) -> object:
+async def _run_tool(handlers: dict[str, LlmTool], call) -> object:
     """Result of one tool call for the model; a failure becomes an error payload instead of a lost turn."""
     name = call.function.name
     tool = handlers.get(name)
@@ -391,7 +393,10 @@ def _run_tool(handlers: dict[str, LlmTool], call) -> object:
         arguments = json.loads(call.function.arguments or "{}")
         if not isinstance(arguments, dict):
             raise ValueError("arguments must be a JSON object")
-        return tool.handler(arguments)
+        result = tool.handler(arguments)
+        if inspect.isawaitable(result):
+            result = await result
+        return result
     except Exception as e:
         logger.warning(f"llm tool {name} failed: {type(e).__name__}: {e}")
         return {"error": f"{type(e).__name__}: {e}"}
