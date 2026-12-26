@@ -215,3 +215,15 @@ class IMessageRepository(Protocol):
     def send_admin_message(self, msg: str) -> None:
         """Send a message to admin."""
         ...
+
+
+class IAgentMessagesRepository(Protocol):
+    """Interface for the archive of the agent groups' messages."""
+
+    async def upsert(self, record: Any) -> None:
+        """Store a message, or its newer version when the message is already there."""
+        ...
+
+    async def list_messages(self, chat_id: int, query: Any) -> List[Any]:
+        """Read one page of the chat's history, oldest first."""
+        ...

@@ -12,6 +12,7 @@ from aiogram import types
 
 from other import constants
 from other.bot_marker import MARKER_CHAR, marker_url
+from middlewares.agent_history import AgentHistoryMiddleware
 from other.constants import Agent
 from routers.agents import router as agents_router
 from routers.talk_handlers import router as talk_router
@@ -35,6 +36,8 @@ async def cleanup_routers():
 
 def _dispatcher(router_app_context):
     dp = router_app_context.dispatcher
+    # The production wiring: the archive sees every update before any router does
+    dp.update.middleware(AgentHistoryMiddleware(router_app_context.agent_history_service))
     dp.message.middleware(RouterTestMiddleware(router_app_context))
     dp.include_router(agents_router)
     dp.include_router(talk_router)
@@ -45,17 +48,27 @@ def _group(chat_id=CHAT):
     return types.Chat(id=chat_id, type="supergroup", title="Group")
 
 
-def _update(text, chat_id=CHAT, chat_type="supergroup", reply_to=None, message_id=101, user_id=USER_ID, **kwargs):
+def _update(
+    text,
+    chat_id=CHAT,
+    chat_type="supergroup",
+    reply_to=None,
+    message_id=101,
+    user_id=USER_ID,
+    edited=False,
+    date=None,
+    **kwargs,
+):
     message = types.Message(
         message_id=message_id,
-        date=datetime.datetime.now(),
+        date=date or datetime.datetime.now(),
         chat=types.Chat(id=chat_id, type=chat_type, title="Group"),
         from_user=types.User(id=user_id, is_bot=False, first_name="User", username="user") if user_id else None,
         text=text,
         reply_to_message=reply_to,
         **kwargs,
     )
-    return types.Update(update_id=1, message=message)
+    return types.Update(update_id=1, **{"edited_message" if edited else "message": message})
 
 
 def _marked(text, owner, offset=None):
@@ -480,3 +493,137 @@ async def test_indicator_errors_do_not_cancel_the_task(mock_telegram, mock_agent
 
     assert len(mock_agent.requests) == 1
     assert _methods(mock_telegram) == ["setMessageReaction", "sendChatAction"]
+
+
+# === The archive of the group: it is written before anything else happens ===
+
+
+async def test_the_request_is_archived_before_harness_is_called(
+    mock_agent, router_app_context, agent_token, agent_archive
+):
+    """By the time the task reaches Harness, the archive already holds what was said."""
+    harness_calls_seen_at_the_write = []
+    agent_archive.on_upsert = lambda: harness_calls_seen_at_the_write.append(len(mock_agent.requests))
+    dp = _dispatcher(router_app_context)
+
+    await dp.feed_update(bot=router_app_context.bot, update=_update("Вася, сделай транзакцию", message_thread_id=12))
+
+    assert len(mock_agent.requests) == 1
+    assert harness_calls_seen_at_the_write == [0]
+    record = agent_archive.of(101)
+    assert record.text == "Вася, сделай транзакцию"  # the archive keeps the message as it was sent
+    assert record.user_id == USER_ID and record.author_type == "user"
+    assert record.thread_id == 12 and record.reply_to_message_id is None
+
+
+async def test_a_reply_to_the_agent_is_archived_with_its_parent(
+    mock_agent, router_app_context, agent_token, agent_archive
+):
+    dp = _dispatcher(router_app_context)
+
+    await dp.feed_update(
+        bot=router_app_context.bot,
+        update=_update("а сколько в декабре?", reply_to=_bot_rich_message(router_app_context.bot.id)),
+    )
+
+    record = agent_archive.of(101)
+    assert record.text == "а сколько в декабре?"
+    assert record.reply_to_message_id == ANSWER_ID
+
+
+async def test_unhandled_content_is_archived(mock_telegram, mock_agent, router_app_context, agent_token, agent_archive):
+    """A sticker no router handles still belongs to the history of the group."""
+    dp = _dispatcher(router_app_context)
+    sticker = types.Sticker(
+        file_id="st", file_unique_id="ust", width=1, height=1, is_animated=False, is_video=False, type="regular"
+    )
+
+    await dp.feed_update(bot=router_app_context.bot, update=_update(None, sticker=sticker))
+
+    assert mock_agent.requests == []
+    assert mock_telegram.get_requests() == []
+    record = agent_archive.of(101)
+    assert record.text == ""
+    assert [attachment["type"] for attachment in record.attachments] == ["sticker"]
+
+
+async def test_captions_and_album_elements_are_archived(mock_agent, router_app_context, agent_token, agent_archive):
+    dp = _dispatcher(router_app_context)
+    first = [types.PhotoSize(file_id="p1", file_unique_id="u1", width=1, height=1)]
+    second = [types.PhotoSize(file_id="p2", file_unique_id="u2", width=1, height=1)]
+
+    await dp.feed_update(
+        bot=router_app_context.bot, update=_update("Первый кадр", message_id=201, photo=first, media_group_id="900")
+    )
+    await dp.feed_update(
+        bot=router_app_context.bot, update=_update(None, message_id=202, photo=second, media_group_id="900")
+    )
+
+    assert agent_archive.of(201).text == "Первый кадр"
+    assert agent_archive.of(202).text == ""
+    assert agent_archive.of(201).media_group_id == "900" and agent_archive.of(202).media_group_id == "900"
+    assert agent_archive.of(201).attachments[0]["file_id"] == "p1"
+    assert agent_archive.of(202).attachments[0]["file_id"] == "p2"
+    assert mock_agent.requests == []
+
+
+async def test_an_edit_replaces_the_record_and_starts_no_second_task(
+    mock_telegram, mock_agent, router_app_context, agent_token, agent_archive
+):
+    dp = _dispatcher(router_app_context)
+    sent_at = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+    edited_at = sent_at + datetime.timedelta(minutes=1)  # Telegram dates an edit after the original
+
+    await dp.feed_update(bot=router_app_context.bot, update=_update("Вася, привет", date=sent_at))
+    await dp.feed_update(
+        bot=router_app_context.bot,
+        update=_update("Вася, привет (исправлено)", date=sent_at, edit_date=int(edited_at.timestamp()), edited=True),
+    )
+
+    assert len(agent_archive.records) == 1
+    record = agent_archive.of(101)
+    assert record.text == "Вася, привет (исправлено)"
+    assert record.edited_at == edited_at
+    assert len(mock_agent.requests) == 1
+    assert _methods(mock_telegram).count("setMessageReaction") == 1
+
+
+async def test_a_command_is_archived_even_when_no_router_handles_it(
+    mock_agent, router_app_context, agent_token, agent_archive
+):
+    dp = _dispatcher(router_app_context)
+
+    await dp.feed_update(bot=router_app_context.bot, update=_update("/triggers"))
+
+    assert agent_archive.of(101).text == "/triggers"
+    assert mock_agent.requests == []
+
+
+async def test_private_and_foreign_chats_are_not_archived(mock_agent, router_app_context, agent_token, agent_archive):
+    dp = _dispatcher(router_app_context)
+
+    await dp.feed_update(
+        bot=router_app_context.bot, update=_update("Вася, привет", chat_id=PRIVATE, chat_type="private")
+    )
+    await dp.feed_update(bot=router_app_context.bot, update=_update("Вася, привет", chat_id=OTHER_CHAT))
+
+    assert agent_archive.calls == []
+
+
+async def test_the_archive_does_not_depend_on_harness(
+    mock_telegram, mock_agent, router_app_context, agent_token, agent_archive
+):
+    dp = _dispatcher(router_app_context)
+    mock_agent.respond(500)
+
+    await dp.feed_update(bot=router_app_context.bot, update=_update("Вася, привет"))
+
+    assert agent_archive.of(101).text == "Вася, привет"
+    assert _sent_texts(mock_telegram) == ["Вася сейчас недоступен"]
+
+
+async def test_both_update_types_are_requested_from_telegram(router_app_context):
+    """Only the update types with a handler are fetched, so edits need one of their own."""
+    dp = _dispatcher(router_app_context)
+
+    assert {"message", "edited_message"} <= set(dp.resolve_used_update_types())

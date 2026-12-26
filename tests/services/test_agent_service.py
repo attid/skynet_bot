@@ -16,6 +16,8 @@ from other import constants
 from other.config_reader import config
 from other.constants import Agent
 from other.talk_context import TalkContext
+from db.repositories import AgentMessageRecord
+from services.agent_history_service import AgentHistoryService
 from services.agent_service import TEXT_LIMIT, AgentService
 from tests.conftest import AGENT_TOKEN
 from tests.fakes import FakeDatabaseService
@@ -33,8 +35,8 @@ def agents(monkeypatch):
 
 
 @pytest.fixture
-async def api(router_bot, memory_redis, agent_token, agents):
-    service = AgentService(router_bot, memory_redis, FakeDatabaseService())
+async def api(router_bot, memory_redis, agent_token, agents, agent_archive):
+    service = AgentService(router_bot, memory_redis, FakeDatabaseService(), AgentHistoryService(agent_archive))
     client = TestClient(TestServer(service.build_app()))
     await client.start_server()
     yield service, client
@@ -424,3 +426,226 @@ async def test_delivery_failure_is_reported_and_the_repeat_stays_silent(api, moc
     repeat = await client.post("/agent/v1/messages", json=_publication(), headers=AUTH)
     assert await repeat.json() == {"ok": False, "duplicate": True}
     assert len(_rich_requests(mock_telegram)) == 1
+
+
+# === Harness -> Skynet: the history of a group ===
+
+HISTORY = "/agent/v1/history"
+UTC = datetime.timezone.utc
+T0 = datetime.datetime(2026, 12, 26, 12, 0, 0, tzinfo=UTC)
+DOCUMENT = {"type": "document", "file_id": "x", "file_unique_id": "ux", "name": None, "mime_type": None, "size": 1}
+
+
+def _stored(chat_id, message_id, minutes=0, **changes):
+    fields = dict(
+        chat_id=chat_id,
+        message_id=message_id,
+        date=T0 + datetime.timedelta(minutes=minutes),
+        edited_at=None,
+        thread_id=None,
+        author_type="user",
+        user_id=123,
+        username="ivan",
+        full_name="Иван",
+        sender_chat_id=None,
+        text=f"сообщение {message_id}",
+        reply_to_message_id=None,
+        media_group_id=None,
+        attachments=[],
+    )
+    fields.update(changes)
+    return AgentMessageRecord(**fields)
+
+
+def _seed(archive, *records):
+    for record in records:
+        archive.records[(record.chat_id, record.message_id)] = record
+
+
+async def test_history_is_refused_before_anything_is_read(api, agent_archive):
+    _, client = api
+    mine = {"agent": "vasya", "chat_id": "456"}
+
+    assert (await client.get(HISTORY, params=mine)).status == 401
+    assert (await client.get(HISTORY, params={"agent": "nobody", "chat_id": "456"}, headers=AUTH)).status == 403
+    assert (await client.get(HISTORY, params={"agent": "vasya"}, headers=AUTH)).status == 400
+    assert (await client.get(HISTORY, params={"agent": "vasya", "chat_id": "abc"}, headers=AUTH)).status == 400
+    foreign = await client.get(HISTORY, params={"agent": "vasya", "chat_id": "999"}, headers=AUTH)
+    assert foreign.status == 403
+    assert await foreign.json() == {"ok": False, "error": "chat_forbidden"}
+
+    assert agent_archive.calls == []
+
+
+async def test_history_pages_through_one_chat_oldest_first(api, agent_archive):
+    _, client = api
+    _seed(
+        agent_archive,
+        _stored(456, 3, minutes=3),
+        _stored(456, 1),
+        _stored(456, 2, minutes=1),
+        _stored(789, 9),
+    )
+    mine = {"agent": "vasya", "chat_id": "456", "limit": "2"}
+
+    first = await (await client.get(HISTORY, params=mine, headers=AUTH)).json()
+    second = await (await client.get(HISTORY, params={**mine, "cursor": first["next_cursor"]}, headers=AUTH)).json()
+
+    assert [message["message_id"] for message in first["messages"]] == [1, 2]
+    assert first["chat_id"] == 456 and first["next_cursor"]
+    assert [message["message_id"] for message in second["messages"]] == [3]
+    assert second["next_cursor"] is None
+
+    # The other group of the same agent is a separate archive
+    other = await (await client.get(HISTORY, params={"agent": "vasya", "chat_id": "789"}, headers=AUTH)).json()
+    assert [message["message_id"] for message in other["messages"]] == [9]
+
+
+async def test_history_applies_the_filters_together(api, agent_archive):
+    _, client = api
+    _seed(
+        agent_archive,
+        _stored(456, 1, user_id=123),
+        _stored(456, 2, user_id=456),
+        _stored(456, 3, user_id=123, attachments=[DOCUMENT], media_group_id="55"),
+        _stored(456, 4, minutes=10_000, user_id=777),  # the next day
+    )
+
+    async def ids(**extra):
+        response = await client.get(HISTORY, params={"agent": "vasya", "chat_id": "456", **extra}, headers=AUTH)
+        assert response.status == 200
+        return [message["message_id"] for message in (await response.json())["messages"]]
+
+    assert await ids() == [1, 2, 3, 4]
+    assert await ids(date="2026-12-26") == [1, 2, 3]
+    assert await ids(**{"from": "2026-12-27"}) == [4]
+    assert await ids(**{"from": "2026-12-20", "to": "2026-12-27"}) == [1, 2, 3]
+    assert await ids(user_id="123") == [1, 3]
+    assert await ids(files_only="true") == [3]
+    assert await ids(media_group_id="55") == [3]
+    assert await ids(date="2026-12-26", user_id="456") == [2]
+    assert await ids(user_id="999") == []
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"date": "2026-13-40"},
+        {"date": "2026-12-26", "from": "2026-12-20"},
+        {"from": "soon"},
+        {"limit": "0"},
+        {"limit": "501"},
+        {"limit": "abc"},
+        {"cursor": "%%%"},
+        {"cursor": "eyJub3RpbmciOiAxfQ"},
+        {"user_id": "ivan"},
+        {"files_only": "maybe"},
+    ],
+)
+async def test_history_rejects_what_it_cannot_read(api, agent_archive, extra):
+    _, client = api
+
+    response = await client.get(HISTORY, params={"agent": "vasya", "chat_id": "456", **extra}, headers=AUTH)
+
+    assert response.status == 400
+    assert await response.json() == {"ok": False, "error": "invalid_request"}
+    assert agent_archive.calls == []
+
+
+async def test_history_answer_has_the_shape_of_the_contract(api, agent_archive):
+    _, client = api
+    document = {
+        "type": "document",
+        "file_id": "BQACAg_example",
+        "file_unique_id": "AgAD_example",
+        "name": "register.xlsx",
+        "mime_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "size": 145236,
+    }
+    _seed(
+        agent_archive,
+        _stored(
+            456,
+            501,
+            date=datetime.datetime(2026, 12, 26, 15, 32, tzinfo=UTC),
+            text="Реестр за декабрь",
+            media_group_id="987654321",
+            attachments=[document],
+        ),
+    )
+
+    response = await client.get(
+        HISTORY,
+        params={"agent": "vasya", "chat_id": "456", "from": "2026-12-20", "to": "2026-12-27", "files_only": "true"},
+        headers=AUTH,
+    )
+
+    assert response.status == 200
+    assert await response.json() == {
+        "chat_id": 456,
+        "messages": [
+            {
+                "message_id": 501,
+                "date": "2026-12-26T15:32:00Z",
+                "edited_at": None,
+                "thread_id": None,
+                "author": {"user_id": 123, "username": "ivan", "full_name": "Иван"},
+                "text": "Реестр за декабрь",
+                "reply_to_message_id": None,
+                "media_group_id": "987654321",
+                "attachments": [document],
+            }
+        ],
+        "next_cursor": None,
+    }
+
+
+# === What the bot publishes lands in the archive ===
+
+
+async def test_the_publication_is_archived_as_the_bot_published_it(api, mock_telegram, agent_archive):
+    _, client = api
+
+    response = await client.post(
+        "/agent/v1/messages", json=_publication(text="<b>Проверил</b>.<br>30", thread_id=77), headers=AUTH
+    )
+
+    assert response.status == 200
+    record = agent_archive.of(1001, 456)
+    assert record is not None
+    assert record.author_type == "bot" and record.chat_id == 456
+    assert record.text == "Проверил.\n30"  # what a reader sees, without the marker
+    assert record.reply_to_message_id == 101 and record.thread_id == 77
+
+
+async def test_a_plain_publication_is_archived_verbatim(api, agent_archive):
+    _, client = api
+
+    response = await client.post(
+        "/agent/v1/messages", json=_publication(text="a < b\nи & c", parse_mode=None), headers=AUTH
+    )
+
+    assert response.status == 200
+    assert agent_archive.of(1001, 456).text == "a < b\nи & c"
+
+
+async def test_the_markup_fallback_is_archived_as_plain_text(api, mock_telegram, agent_archive):
+    _, client = api
+    mock_telegram.fail_next_call("sendRichMessage", "Bad Request: can't parse entities: Unsupported start tag")
+
+    response = await client.post(
+        "/agent/v1/messages", json=_publication(text="Итог: <custom>150</custom>"), headers=AUTH
+    )
+
+    assert response.status == 200
+    assert agent_archive.of(1001, 456).text == "Итог: 150"
+
+
+async def test_a_failing_archive_does_not_fail_the_publication(api, agent_archive):
+    _, client = api
+    agent_archive.fail = RuntimeError("database is gone")
+
+    response = await client.post("/agent/v1/messages", json=_publication(), headers=AUTH)
+
+    assert response.status == 200
+    assert await response.json() == {"ok": True, "message_id": 1001, "chat_id": 456}

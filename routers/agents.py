@@ -117,6 +117,15 @@ async def cmd_agent_reply(message: Message, bot: Bot, app_context: AppContext, a
     await _dispatch(message, bot, app_context, agent, message.text or "")
 
 
+@router.edited_message()
+async def edited_message_is_only_archived(message: Message) -> None:
+    """An edit only reaches the archive (the history middleware); no handler reacts to it.
+
+    The handler exists so that aiogram asks Telegram for ``edited_message`` updates
+    at all: only the update types with a handler are requested.
+    """
+
+
 def register_handlers(dp, bot):
     dp.include_router(router)
     logger.info("router agents was loaded")

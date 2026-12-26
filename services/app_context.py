@@ -30,6 +30,8 @@ from services.ban_stats_service import BanStatsService
 from services.burst_spam_service import BurstSpamService
 from services.trigger_service import TriggerService
 from services.agent_service import AgentService
+from services.agent_history_service import AgentHistoryService
+from services.repositories.agent_messages import AgentMessagesRepositoryAdapter
 
 
 from typing import Any, cast
@@ -67,6 +69,7 @@ class AppContext:
     ban_stats_service: BanStatsService
     trigger_service: TriggerService
     agent_service: AgentService | None
+    agent_history_service: AgentHistoryService | None
 
     def __init__(self):
         self.grist_service = cast(GristService, None)
@@ -101,6 +104,7 @@ class AppContext:
         self.ban_stats_service = cast(BanStatsService, None)
         self.trigger_service = cast(TriggerService, None)
         self.agent_service = None
+        self.agent_history_service = None
 
     def check_user(self, user_id: int):
         """Check user status for antispam. Uses spam_status_service cache."""
@@ -159,12 +163,16 @@ class AppContext:
         if config.notifier_url:
             self.stellar_notification_service = StellarNotificationService(bot, session_pool)
 
+    def init_agent_history_service(self, session_pool):
+        """Initialize the archive of the agent groups; it does not depend on Harness."""
+        self.agent_history_service = AgentHistoryService(AgentMessagesRepositoryAdapter(session_pool))
+
     def init_agent_service(self, bot, redis):
         """Initialize the agent service; Redis keeps the delivery keys for a day.
 
         Called from start.py once the Redis connection is created.
         """
-        self.agent_service = AgentService(bot, redis, self.db_service)
+        self.agent_service = AgentService(bot, redis, self.db_service, self.agent_history_service)
 
 
 # Singleton instance for backwards compatibility

@@ -1,4 +1,18 @@
-from sqlalchemy import Column, Integer, BigInteger, String, DateTime, SmallInteger, Float, ForeignKey, Text, JSON
+from sqlalchemy import (
+    Column,
+    Integer,
+    BigInteger,
+    String,
+    DateTime,
+    SmallInteger,
+    Float,
+    ForeignKey,
+    Text,
+    JSON,
+    Index,
+    func,
+)
+from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import JSONB, ARRAY
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import relationship
@@ -185,3 +199,47 @@ class ChatMember(Base):
 
     chat = relationship("Chat", back_populates="members")
     user = relationship("BotUsers")  # Relationship to the BotUsers table
+
+
+# --- External agents: the archive of the agent groups ---
+
+
+class AgentMessage(Base):
+    """A message of a group served by an external agent, kept for the agent's history.
+
+    One row per ``(chat_id, message_id)``: the latest known version, original or
+    edited. Incoming messages of the members and the dialogue messages the bot
+    publishes there are both stored; binary data of attachments is not.
+    """
+
+    __tablename__ = "agent_messages"
+    chat_id = Column(BigInteger, primary_key=True)
+    message_id = Column(BigInteger, primary_key=True)
+    # Telegram time of the message, UTC.
+    date = Column(DateTime(timezone=True), nullable=False)
+    # Telegram time of the latest known edit, UTC; ``None`` for an unedited message.
+    edited_at = Column(DateTime(timezone=True))
+    thread_id = Column(BigInteger)
+    # user | bot | channel | anonymous
+    author_type = Column(String(16), nullable=False)
+    user_id = Column(BigInteger)
+    username = Column(String(64))
+    full_name = Column(String(256))
+    # A channel or the group itself when the message is posted on its behalf.
+    sender_chat_id = Column(BigInteger)
+    # Text or caption; no ownership marker inside.
+    text = Column(Text, nullable=False, default="")
+    reply_to_message_id = Column(BigInteger)
+    media_group_id = Column(String(64))
+    # Metadata only: type, file_id, file_unique_id, name, mime_type, size.
+    attachments = Column(JSON_VARIANT, nullable=False, default=list, server_default=sql_text("'[]'"))
+    archived_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        # History pages: a chat by time, ties broken by the message id.
+        Index("ix_agent_messages_chat_date", "chat_id", "date", "message_id"),
+        # Albums of a chat.
+        Index("ix_agent_messages_chat_media_group", "chat_id", "media_group_id"),
+        # Which chat a file belongs to (checked before a file is given out).
+        Index("ix_agent_messages_attachments", "attachments", postgresql_using="gin"),
+    )

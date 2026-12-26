@@ -1,5 +1,6 @@
 import pytest
 import asyncio
+import html
 import json
 import re
 import sys
@@ -47,6 +48,8 @@ from other import aiogram_tools as aiogram_tools_module
 
 # --- Constants ---
 TEST_BOT_TOKEN = "123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11"
+#: The author of every message the mock Telegram sends back for the bot.
+BOT_USER = {"id": 123456, "is_bot": True, "first_name": "TestBot", "username": "test_bot"}
 
 # --- Helpers ---
 
@@ -97,6 +100,18 @@ def grist_server_config():
 
 _RICH_LINK = re.compile(r'<a href="([^"]+)">(.*?)</a>', re.S)
 _RICH_TAG = re.compile(r"<[^>]+>")
+_MARKDOWN_LINK = re.compile(r"\[([^\]]*)\]\(([^)]*)\)")
+_MARKDOWN_MARK = re.compile(r"[*_`]")
+
+
+def _visible_text(text, parse_mode):
+    """The text of a sent message as Telegram returns it: markup gone, what a reader sees."""
+    if parse_mode == "Markdown":
+        text = _MARKDOWN_LINK.sub(r"\1", text)
+        text = _MARKDOWN_MARK.sub("", text)
+    elif parse_mode == "HTML":
+        text = _RICH_TAG.sub("", text)
+    return html.unescape(text)
 
 
 def _rich_blocks(html_text):
@@ -232,7 +247,8 @@ async def mock_telegram(telegram_server_config):
                         "message_id": random.randint(1, 1000),
                         "date": 1234567890,
                         "chat": {"id": chat_id, "type": "private"},
-                        "text": text,
+                        "from": BOT_USER,
+                        "text": _visible_text(text, data.get("parse_mode")),
                     },
                 }
             )
@@ -254,6 +270,7 @@ async def mock_telegram(telegram_server_config):
                         "message_id": state.next_message_id(),
                         "date": 1234567890,
                         "chat": {"id": chat_id, "type": "private"},
+                        "from": BOT_USER,
                         "rich_message": {"blocks": _rich_blocks(html_text)},
                     },
                 }
@@ -667,6 +684,66 @@ def memory_redis():
     return MemoryRedis()
 
 
+class MemoryAgentMessagesRepository:
+    """The archive of the agent groups in memory.
+
+    Same contract as the real adapter: ``upsert`` keeps the fresher version of a
+    message, ``list_messages`` applies every filter oldest first. ``calls`` records
+    every write and read; ``fail`` makes writes raise; ``on_upsert`` is called at
+    write time, to observe what else has happened by then.
+    """
+
+    def __init__(self):
+        self.records: dict[tuple[int, int], object] = {}
+        self.calls: list[tuple[str, int, int]] = []
+        self.fail: Exception | None = None
+        self.delay = 0.0
+        self.on_upsert = None
+
+    async def upsert(self, record):
+        self.calls.append(("upsert", record.chat_id, record.message_id))
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        if self.on_upsert is not None:
+            self.on_upsert()
+        if self.fail is not None:
+            raise self.fail
+        key = (record.chat_id, record.message_id)
+        stored = self.records.get(key)
+        if stored is None or _version(record) >= _version(stored):
+            self.records[key] = record
+
+    async def list_messages(self, chat_id, query):
+        self.calls.append(("list", chat_id, 0))
+        rows = [record for record in self.records.values() if record.chat_id == chat_id]
+        if query.date_from is not None:
+            rows = [r for r in rows if r.date >= query.date_from]
+        if query.date_to is not None:
+            rows = [r for r in rows if r.date < query.date_to]
+        if query.user_id is not None:
+            rows = [r for r in rows if r.user_id == query.user_id]
+        if query.files_only:
+            rows = [r for r in rows if r.attachments]
+        if query.media_group_id is not None:
+            rows = [r for r in rows if r.media_group_id == query.media_group_id]
+        if query.after is not None:
+            rows = [r for r in rows if (r.date, r.message_id) > query.after]
+        rows.sort(key=lambda r: (r.date, r.message_id))
+        return rows[: query.limit]
+
+    def of(self, message_id, chat_id=456):
+        return self.records.get((chat_id, message_id))
+
+
+def _version(record):
+    return record.edited_at or record.date
+
+
+@pytest.fixture
+def agent_archive():
+    return MemoryAgentMessagesRepository()
+
+
 AGENT_TOKEN = "test-agent-token"
 
 
@@ -703,7 +780,14 @@ def dp():
 
 @pytest.fixture
 async def router_app_context(
-    mock_telegram, router_bot, horizon_server_config, mock_horizon, mock_agent, agent_server_config, memory_redis
+    mock_telegram,
+    router_bot,
+    horizon_server_config,
+    mock_horizon,
+    mock_agent,
+    agent_server_config,
+    memory_redis,
+    agent_archive,
 ):
     """
     Standard app_context for router tests.
@@ -713,6 +797,7 @@ async def router_app_context(
     """
     from other import constants as constants_module
     from other.config_reader import config as app_config
+    from services.agent_history_service import AgentHistoryService
     from services.agent_service import AgentService
 
     original_horizon_url = app_config.horizon_url
@@ -724,7 +809,8 @@ async def router_app_context(
     )
 
     test_ctx = TestAppContext(bot=router_bot, dispatcher=Dispatcher(storage=MemoryStorage()))
-    test_ctx.agent_service = AgentService(router_bot, memory_redis, test_ctx.db_service)
+    test_ctx.agent_history_service = AgentHistoryService(agent_archive)
+    test_ctx.agent_service = AgentService(router_bot, memory_redis, test_ctx.db_service, test_ctx.agent_history_service)
 
     # Patch the global app_context singleton so filters (like ChatInOption) use test services
     # Need to patch both the source module AND the importing module

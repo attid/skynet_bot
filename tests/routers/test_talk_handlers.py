@@ -4,6 +4,7 @@ from aiogram import types
 
 from other.open_ai_tools import TalkAnswer
 from routers.talk_handlers import router as talk_router
+from middlewares.agent_history import AgentHistoryMiddleware
 from tests.conftest import RouterTestMiddleware
 
 ZW = "\u200b"
@@ -2186,3 +2187,112 @@ async def test_reply_to_an_agent_message_is_left_to_the_agent_router(mock_telegr
 
     assert not router_app_context.ai_service.talk.called
     assert router_app_context.talk_service.answer_notify_message.called
+
+
+# === The archive of the agent groups keeps the dialogue answers of the bot ===
+
+
+def _archive_dispatcher(router_app_context):
+    dp = router_app_context.dispatcher
+    dp.update.middleware(AgentHistoryMiddleware(router_app_context.agent_history_service))
+    dp.message.middleware(RouterTestMiddleware(router_app_context))
+    dp.include_router(talk_router)
+    return dp
+
+
+def _bot_records(agent_archive, chat_id):
+    return [
+        record for record in agent_archive.records.values() if record.chat_id == chat_id and record.author_type == "bot"
+    ]
+
+
+async def test_the_answer_in_a_group_is_archived_without_the_marker(mock_telegram, router_app_context, agent_archive):
+    dp = _archive_dispatcher(router_app_context)
+    router_app_context.ai_service.talk.return_value = TalkAnswer("AI Response", "456:1700000000")
+
+    await dp.feed_update(
+        bot=router_app_context.bot,
+        update=types.Update(
+            update_id=70,
+            message=types.Message(
+                message_id=1400,
+                date=datetime.datetime.now(),
+                chat=types.Chat(id=456, type="supergroup", title="Group"),
+                from_user=types.User(id=123, is_bot=False, first_name="User", username="user"),
+                text="SKYNET hello there",
+            ),
+        ),
+    )
+
+    assert any(t.endswith(MARKDOWN_MARKER) for t in _sent_texts(mock_telegram))  # sent with the marker...
+    answers = _bot_records(agent_archive, 456)
+    assert len(answers) == 1
+    assert answers[0].text == "AI Response"  # ...and archived without it
+    assert ZW not in answers[0].text
+
+
+async def test_reply_and_comment_answers_are_archived(mock_telegram, router_app_context, agent_archive):
+    dp = _archive_dispatcher(router_app_context)
+    router_app_context.ai_service.talk.return_value = TalkAnswer("AI Response", "456:1700000000")
+    router_app_context.ai_service.talk_get_comment.return_value = "Cool!"
+    group = types.Chat(id=456, type="supergroup", title="Group")
+    user = types.User(id=123, is_bot=False, first_name="User", username="user")
+
+    await dp.feed_update(
+        bot=router_app_context.bot,
+        update=types.Update(
+            update_id=71,
+            message=types.Message(
+                message_id=1500,
+                date=datetime.datetime.now(),
+                chat=group,
+                from_user=user,
+                text="объясни",
+                reply_to_message=_bot_message(router_app_context.bot.id),
+            ),
+        ),
+    )
+    await dp.feed_update(
+        bot=router_app_context.bot,
+        update=types.Update(
+            update_id=72,
+            message=types.Message(
+                message_id=1501,
+                date=datetime.datetime.now(),
+                chat=group,
+                from_user=user,
+                text="/comment",
+                reply_to_message=types.Message(
+                    message_id=1502,
+                    date=datetime.datetime.now(),
+                    chat=group,
+                    from_user=types.User(id=9, is_bot=False, first_name="Other"),
+                    text="Пост",
+                ),
+            ),
+        ),
+    )
+
+    assert sorted(record.text for record in _bot_records(agent_archive, 456)) == ["AI Response", "Cool!"]
+
+
+async def test_an_answer_in_a_private_chat_is_not_archived(mock_telegram, router_app_context, agent_archive):
+    dp = _archive_dispatcher(router_app_context)
+    router_app_context.ai_service.talk.return_value = "Private response"
+
+    await dp.feed_update(
+        bot=router_app_context.bot,
+        update=types.Update(
+            update_id=73,
+            message=types.Message(
+                message_id=1600,
+                date=datetime.datetime.now(),
+                chat=types.Chat(id=123, type="private"),
+                from_user=types.User(id=123, is_bot=False, first_name="User", username="user"),
+                text="SKYNET hello",
+            ),
+        ),
+    )
+
+    assert "Private response" in _sent_texts(mock_telegram)[0]
+    assert agent_archive.calls == []

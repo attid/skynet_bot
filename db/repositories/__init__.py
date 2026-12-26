@@ -1,4 +1,11 @@
 from .base import BaseRepository as BaseRepository
+from .agent_messages import AgentMessagesRepository as AgentMessagesRepository
+from .agent_messages import AUTHOR_ANONYMOUS as AUTHOR_ANONYMOUS
+from .agent_messages import AUTHOR_BOT as AUTHOR_BOT
+from .agent_messages import AUTHOR_CHANNEL as AUTHOR_CHANNEL
+from .agent_messages import AUTHOR_USER as AUTHOR_USER
+from .agent_messages import AgentMessageRecord as AgentMessageRecord
+from .agent_messages import AgentMessageQuery as AgentMessageQuery
 from .chats import ChatsRepository as ChatsRepository
 from .chats import ChatDTO as ChatDTO
 from .chats import ChatUserDTO as ChatUserDTO

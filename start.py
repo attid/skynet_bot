@@ -32,6 +32,7 @@ from middlewares.retry import RetryRequestMiddleware
 from middlewares.sentry_error_handler import sentry_error_handler
 from middlewares.throttling import ThrottlingMiddleware
 from middlewares.app_context import AppContextMiddleware
+from middlewares.agent_history import AgentHistoryMiddleware
 from middlewares.user_resolver import UserResolverMiddleware
 from other.config_reader import config
 from other.constants import MTLChats
@@ -227,6 +228,12 @@ async def main():
     app_context_module.app_context = app_context_middleware.app_context
 
     global_tasks.append(asyncio.create_task(load_globals(AsyncSessionPool, bot, app_context_middleware.app_context)))
+
+    # The archive of the agent groups: every message of those groups is kept
+    # before any handler runs, whether or not Harness is reachable
+    app_context_middleware.app_context.init_agent_history_service(AsyncSessionPool)
+    if app_context_middleware.app_context.agent_history_service is not None:
+        dp.update.middleware(AgentHistoryMiddleware(app_context_middleware.app_context.agent_history_service))
 
     # Agent API (Harness): publications from the agents; opened only with a token
     app_context_middleware.app_context.init_agent_service(bot, redis)

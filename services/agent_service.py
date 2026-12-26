@@ -25,6 +25,14 @@ from other.bot_marker import marker_html
 from other.config_reader import config
 from other.constants import Agent
 from other.talk_context import TalkContext
+from services.agent_history_service import (
+    AgentHistoryService,
+    HistoryQueryError,
+    parse_history_filter,
+    parse_page_size,
+    to_api,
+    visible_text,
+)
 
 #: How long Skynet waits for Harness to accept a task.
 ACCEPT_TIMEOUT_SECONDS = 15
@@ -34,8 +42,10 @@ DEDUPE_TTL_SECONDS = 24 * 60 * 60
 TEXT_LIMIT = 16000
 PATH_PUBLISH = "/agent/v1/messages"
 PATH_CHATS = "/agent/v1/chats"
+PATH_HISTORY = "/agent/v1/history"
 
 _ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_INT = re.compile(r"-?\d+")
 _TAG = re.compile(r"<[^>]+>")
 #: What Telegram says when it cannot parse the markup we sent.
 _MARKUP_ERROR_HINTS = ("entit", "parse", "tag", "reserved", "unsupported")
@@ -69,6 +79,12 @@ def _optional_id(value: Any) -> str | None:
     raise _Invalid
 
 
+def _query_int(value: Any) -> int:
+    if isinstance(value, str) and _INT.fullmatch(value):
+        return int(value)
+    raise _Invalid
+
+
 def _find_agent(name: Any) -> Agent | None:
     if not isinstance(name, str):
         return None
@@ -98,10 +114,12 @@ def _is_markup_error(exc: TelegramBadRequest) -> bool:
 class AgentService:
     """Tasks to Harness and publications from Harness."""
 
-    def __init__(self, bot: Bot, redis: Any, db_service: Any) -> None:
+    def __init__(self, bot: Bot, redis: Any, db_service: Any, history: AgentHistoryService | None = None) -> None:
         self.bot = bot
         self.redis = redis
         self.db_service = db_service
+        #: The archive of the agent groups; its publications are kept there.
+        self.history = history
         #: Seconds to wait for Harness to accept a task; tests shorten it.
         self.accept_timeout = ACCEPT_TIMEOUT_SECONDS
         self._runner: web.AppRunner | None = None
@@ -172,7 +190,13 @@ class AgentService:
     def build_app(self) -> web.Application:
         """The aiohttp application of the agent API."""
         app = web.Application()
-        app.add_routes([web.post(PATH_PUBLISH, self.handle_publish), web.get(PATH_CHATS, self.handle_chats)])
+        app.add_routes(
+            [
+                web.post(PATH_PUBLISH, self.handle_publish),
+                web.get(PATH_CHATS, self.handle_chats),
+                web.get(PATH_HISTORY, self.handle_history),
+            ]
+        )
         return app
 
     async def start_server(self, port: int) -> bool:
@@ -216,6 +240,39 @@ class AgentService:
         if chat is None:
             return None
         return chat.title or chat.username or None
+
+    async def handle_history(self, request: web.Request) -> web.Response:
+        """``GET /agent/v1/history``: one page of a group's archive, oldest first.
+
+        The rights are checked before anything is read: the token, the agent, then
+        the chat of the request; only after that the filters are parsed.
+        """
+        if not self._check_token(request):
+            return _error(401, "unauthorized")
+        agent = _find_agent(request.query.get("agent"))
+        if agent is None:
+            return _error(403, "agent_forbidden")
+        try:
+            chat_id = _query_int(request.query.get("chat_id"))
+        except _Invalid:
+            return _error(400, "invalid_request")
+        if chat_id not in agent.chat_ids:
+            return _error(403, "chat_forbidden")
+        if self.history is None:
+            return _error(500, "internal_error")
+        try:
+            history_filter = parse_history_filter(request.query)
+            size = parse_page_size(request.query)
+            page = await self.history.page(chat_id, history_filter, request.query.get("cursor"), size)
+        except HistoryQueryError:
+            return _error(400, "invalid_request")
+        return web.json_response(
+            {
+                "chat_id": chat_id,
+                "messages": [to_api(record) for record in page.messages],
+                "next_cursor": page.next_cursor,
+            }
+        )
 
     async def handle_publish(self, request: web.Request) -> web.Response:
         """``POST /agent/v1/messages``: publish a text of an agent in one of its groups.
@@ -269,6 +326,15 @@ class AgentService:
             chat_id,
             sent.message_id,
         )
+        if self.history is not None:
+            # The published text as a reader sees it. The message is already sent, so
+            # the archive is only told about it and never fails the request.
+            await self.history.archive_outgoing(
+                sent,
+                text=visible_text(fields["text"]) if fields["parse_mode"] == "html" else fields["text"],
+                reply_to_message_id=fields["reply_to_message_id"],
+                thread_id=fields["thread_id"] if fields["thread_id"] is not None else sent.message_thread_id,
+            )
         return web.json_response({"ok": True, "message_id": sent.message_id, "chat_id": chat_id})
 
     async def _publish(self, agent: Agent, chat_id: int, fields: dict[str, Any]) -> Message:

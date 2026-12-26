@@ -60,6 +60,13 @@ def _reply_text(answer: str, markdown: bool) -> str:
     return "\n".join(lines)
 
 
+async def _archive_answer(app_context: AppContext, answer: Message) -> None:
+    """Keep a dialogue answer of the bot in the archive of the agent groups; it is already sent."""
+    history = app_context.agent_history_service if app_context is not None else None
+    if history is not None:
+        await history.archive_outgoing(answer)
+
+
 def _is_skynet_img_user(username: str | None, app_context: AppContext) -> bool:
     """Check if user is allowed to use /img command."""
     if not app_context or not app_context.admin_service:
@@ -112,7 +119,8 @@ async def cmd_comment(message: Message, app_context: AppContext):
 
     msg = await ai_service.talk_get_comment(message.chat.id, msg)
 
-    await message.reply_to_message.reply(msg + marker_html(SKYNET_OWNER))
+    answer = await message.reply_to_message.reply(msg + marker_html(SKYNET_OWNER), parse_mode=ParseMode.HTML)
+    await _archive_answer(app_context, answer)
 
 
 @router.message(F.text, F.reply_to_message, ReplyToBot(), F.chat.type != ChatType.PRIVATE, NotAddressedTo(SKYNET_NAMES))
@@ -144,6 +152,7 @@ async def cmd_last_check_reply_to_bot(message: Message, app_context: AppContext)
             )
         except Exception:
             msg = await message.reply(_reply_text(answer, markdown=False) + marker_html(SKYNET_OWNER))
+        await _archive_answer(app_context, msg)
         await ai_service.tag_answer(getattr(answer, "answer_key", None), msg.message_id)
 
     await talk_service.answer_notify_message(message, app_context)
@@ -401,6 +410,7 @@ async def cmd_last_check_p(message: Message, session: AsyncSession, bot: Bot, ap
             msg = await message.reply(
                 html_decoration.quote(_reply_text(answer, markdown=False)) + marker_html(SKYNET_OWNER)
             )
+    await _archive_answer(app_context, msg)
     await ai_service.tag_answer(getattr(answer, "answer_key", None), msg.message_id)
 
 
