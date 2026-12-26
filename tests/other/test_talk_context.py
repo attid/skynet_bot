@@ -102,3 +102,21 @@ def test_context_reads_caption_when_the_reply_has_no_text():
     assert context is not None
     assert context.reply_text == "Подпись"
     assert context.quote is None
+
+
+def test_context_strips_the_service_marker():
+    marked = "фрагмент" + "\u200b"
+    reply = _reply(text="Весь ответ" + "\u200b")
+
+    message = _message(text="объясни", reply_to_message=reply, quote=types.TextQuote(text=marked, position=0))
+
+    context = talk_context_from_message(message)
+    assert context is not None
+    assert context.quote == "фрагмент"
+    assert context.reply_text == "Весь ответ"
+
+
+def test_context_treats_a_marker_only_quote_as_no_quote():
+    message = _message(text="объясни", quote=types.TextQuote(text="\u200b", position=0))
+
+    assert talk_context_from_message(message) == TalkContext(author="User", quote=None)

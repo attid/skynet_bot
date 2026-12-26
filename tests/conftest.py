@@ -1,5 +1,7 @@
 import pytest
+import asyncio
 import json
+import re
 import sys
 import os
 import socket
@@ -93,6 +95,31 @@ def grist_server_config():
 # --- Mock Servers ---
 
 
+_RICH_LINK = re.compile(r'<a href="([^"]+)">(.*?)</a>', re.S)
+_RICH_TAG = re.compile(r"<[^>]+>")
+
+
+def _rich_blocks(html_text):
+    """Paragraph blocks of a rich message the way Telegram returns them.
+
+    ``<br>`` starts a new paragraph, links become url items, other tags vanish. Good
+    enough to see the trailing ownership marker where the bot will look for it.
+    """
+    blocks = []
+    for paragraph in html_text.split("<br>"):
+        items, position = [], 0
+        for match in _RICH_LINK.finditer(paragraph):
+            if match.start() > position:
+                items.append(paragraph[position : match.start()])
+            items.append({"type": "url", "text": match.group(2), "url": match.group(1)})
+            position = match.end()
+        if position < len(paragraph):
+            items.append(paragraph[position:])
+        items = [_RICH_TAG.sub("", item) if isinstance(item, str) else item for item in items]
+        blocks.append({"type": "paragraph", "text": [item for item in items if item != ""]})
+    return blocks
+
+
 # 1. Mock Telegram Server
 @pytest.fixture
 async def mock_telegram(telegram_server_config):
@@ -106,6 +133,17 @@ async def mock_telegram(telegram_server_config):
             self.base_url = telegram_server_config["url"]
             self.files_by_id = {}
             self.files_by_path = {}
+            self.fail_next = {}  # method -> error description of the next call
+            self._message_id = 1000
+
+        def next_message_id(self):
+            """Sequential id, so a test can refer to the message a rich call returned."""
+            self._message_id += 1
+            return self._message_id
+
+        def fail_next_call(self, method, description):
+            """Make the next call of the method fail like Telegram does."""
+            self.fail_next[method] = description
 
         def add_response(self, method, response, status=200):
             self.custom_responses[method] = response
@@ -146,6 +184,10 @@ async def mock_telegram(telegram_server_config):
 
         data = dict(data)
         state.received_requests.append({"method": method, "token": token, "data": data})
+
+        if method in state.fail_next:
+            description = state.fail_next.pop(method)
+            return web.json_response({"ok": False, "description": description}, status=400)
 
         # Check for custom response
         if method in state.custom_responses:
@@ -195,19 +237,24 @@ async def mock_telegram(telegram_server_config):
                 }
             )
         elif method == "sendRichMessage":
+            # Live Telegram returns no text/entities here: the message is rich_message.blocks
             chat_id = data.get("chat_id", 0)
             rich = data.get("rich_message") or {}
-            text = ""
-            if isinstance(rich, dict):
-                text = rich.get("html") or rich.get("markdown") or ""
+            if isinstance(rich, str):
+                # aiogram sends the object as a JSON string, like reply_markup
+                try:
+                    rich = json.loads(rich)
+                except ValueError:
+                    rich = {}
+            html_text = (rich.get("html") or rich.get("markdown") or "") if isinstance(rich, dict) else ""
             return web.json_response(
                 {
                     "ok": True,
                     "result": {
-                        "message_id": random.randint(1, 1000),
+                        "message_id": state.next_message_id(),
                         "date": 1234567890,
                         "chat": {"id": chat_id, "type": "private"},
-                        "text": text,
+                        "rich_message": {"blocks": _rich_blocks(html_text)},
                     },
                 }
             )
@@ -550,6 +597,92 @@ async def mock_grist(grist_server_config):
     await runner.cleanup()
 
 
+# 3. Mock Harness (the agents' API of docs/contracts/skynet-agent-api.md)
+
+
+@pytest.fixture(scope="function")
+def agent_server_config():
+    port = get_free_port()
+    return {"host": "localhost", "port": port, "url": f"http://localhost:{port}"}
+
+
+@pytest.fixture
+async def mock_agent(agent_server_config):
+    """Starts a local mock Harness server with the task endpoint."""
+
+    class AgentMockState:
+        def __init__(self):
+            self.requests = []
+            self.status = 202
+            self.response = None  # None answers with the request_id of the task
+            self.delay = 0.0
+
+        def respond(self, status, response=None, delay=0.0):
+            """Shape the answer to every following task: status, body, delay in seconds."""
+            self.status = status
+            self.response = response
+            self.delay = delay
+
+    state = AgentMockState()
+    routes = web.RouteTableDef()
+
+    @routes.post("/v1/messages")
+    async def receive_task(request):
+        body = await request.json()
+        state.requests.append(
+            {"path": request.path, "json": body, "authorization": request.headers.get("Authorization")}
+        )
+        if state.delay:
+            await asyncio.sleep(state.delay)
+        response = state.response if state.response is not None else {"request_id": body.get("request_id")}
+        return web.json_response(response, status=state.status)
+
+    app = web.Application()
+    app.add_routes(routes)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, agent_server_config["host"], agent_server_config["port"])
+    await site.start()
+
+    yield state
+
+    await runner.cleanup()
+
+
+class MemoryRedis:
+    """The Redis calls the agent service makes, kept in memory: ``values`` holds the keys."""
+
+    def __init__(self):
+        self.values = {}
+
+    async def set(self, name, value, ex=None, nx=False):
+        if nx and name in self.values:
+            return None
+        self.values[name] = value
+        return True
+
+
+@pytest.fixture
+def memory_redis():
+    return MemoryRedis()
+
+
+AGENT_TOKEN = "test-agent-token"
+
+
+@pytest.fixture
+def agent_token():
+    """Configures the shared Bearer token for the test and restores the setting after."""
+    from pydantic import SecretStr
+
+    from other.config_reader import config as app_config
+
+    original = app_config.agents_auth_token
+    app_config.agents_auth_token = SecretStr(AGENT_TOKEN)
+    yield AGENT_TOKEN
+    app_config.agents_auth_token = original
+
+
 # --- Router Test Infrastructure ---
 
 
@@ -569,18 +702,29 @@ def dp():
 
 
 @pytest.fixture
-async def router_app_context(mock_telegram, router_bot, horizon_server_config, mock_horizon):
+async def router_app_context(
+    mock_telegram, router_bot, horizon_server_config, mock_horizon, mock_agent, agent_server_config, memory_redis
+):
     """
     Standard app_context for router tests.
     Uses fake services and real Bot connected to mock_telegram.
     Also patches the global app_context singleton so filters can use test services.
+    One agent «Вася» is bound to group 456 and served by mock_agent.
     """
+    from other import constants as constants_module
     from other.config_reader import config as app_config
+    from services.agent_service import AgentService
 
     original_horizon_url = app_config.horizon_url
     app_config.horizon_url = horizon_server_config["url"]
 
+    original_agents = constants_module.AGENTS
+    constants_module.AGENTS = (
+        constants_module.Agent(name="Вася", owner="vasya", chat_ids=(456,), url=agent_server_config["url"]),
+    )
+
     test_ctx = TestAppContext(bot=router_bot, dispatcher=Dispatcher(storage=MemoryStorage()))
+    test_ctx.agent_service = AgentService(router_bot, memory_redis, test_ctx.db_service)
 
     # Patch the global app_context singleton so filters (like ChatInOption) use test services
     # Need to patch both the source module AND the importing module
@@ -593,6 +737,7 @@ async def router_app_context(mock_telegram, router_bot, horizon_server_config, m
     yield test_ctx
 
     app_config.horizon_url = original_horizon_url
+    constants_module.AGENTS = original_agents
 
     # Restore the original singletons
     app_context_module.app_context = original_singleton

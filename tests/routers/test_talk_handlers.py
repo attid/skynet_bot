@@ -3,8 +3,31 @@ import datetime
 from aiogram import types
 
 from other.open_ai_tools import TalkAnswer
-from routers.talk_handlers import router as talk_router, my_talk_message
+from routers.talk_handlers import router as talk_router
 from tests.conftest import RouterTestMiddleware
+
+ZW = "\u200b"
+#: How the marker looks in a Markdown answer as Telegram receives it.
+MARKDOWN_MARKER = f"[{ZW}](https://skynet.eurmtl.me/a/skynet)"
+
+
+def _bot_message(bot_id, text="Previous bot message", owner="skynet"):
+    """A message of the bot as Telegram returns it: with the trailing ownership marker."""
+    entity = types.MessageEntity(
+        type="text_link", offset=len(text), length=1, url=f"https://skynet.eurmtl.me/a/{owner}"
+    )
+    return types.Message(
+        message_id=100,
+        date=datetime.datetime.now(),
+        chat=types.Chat(id=456, type="supergroup", title="Group"),
+        from_user=types.User(id=bot_id, is_bot=True, first_name="Bot", username="bot"),
+        text=text + ZW,
+        entities=[entity],
+    )
+
+
+def _sent_texts(mock_telegram):
+    return [r["data"].get("text", "") for r in mock_telegram.get_requests() if r["method"] == "sendMessage"]
 
 
 @pytest.fixture(autouse=True)
@@ -12,7 +35,6 @@ async def cleanup_router():
     yield
     if talk_router.parent_router:
         talk_router._parent_router = None
-    my_talk_message.clear()
 
 
 @pytest.mark.asyncio
@@ -115,19 +137,10 @@ async def test_reply_to_bot_message(mock_telegram, router_app_context):
     dp.message.middleware(RouterTestMiddleware(router_app_context))
     dp.include_router(talk_router)
 
-    # Simulate bot's previous message being in my_talk_message
-    my_talk_message.append("100*456")
-
     router_app_context.ai_service.talk.return_value = "AI Response"
 
     # Bot's message that user is replying to
-    bot_msg = types.Message(
-        message_id=100,
-        date=datetime.datetime.now(),
-        chat=types.Chat(id=456, type="supergroup", title="Group"),
-        from_user=types.User(id=router_app_context.bot.id, is_bot=True, first_name="Bot", username="bot"),
-        text="Previous bot message",
-    )
+    bot_msg = _bot_message(router_app_context.bot.id)
 
     update = types.Update(
         update_id=4,
@@ -784,12 +797,10 @@ async def test_skynet_decode_with_pinned_url(mock_telegram, router_app_context):
 
 @pytest.mark.asyncio
 async def test_reply_to_bot_non_tracked_message(mock_telegram, router_app_context):
-    """Test cmd_last_check_reply_to_bot - reply to bot message not in my_talk_message."""
+    """Reply to a bot message without the marker does not start the dialogue."""
     dp = router_app_context.dispatcher
     dp.message.middleware(RouterTestMiddleware(router_app_context))
     dp.include_router(talk_router)
-
-    # my_talk_message is empty - no previous bot messages tracked
 
     # Bot's message that user is replying to
     bot_msg = types.Message(
@@ -814,7 +825,7 @@ async def test_reply_to_bot_non_tracked_message(mock_telegram, router_app_contex
 
     await dp.feed_update(bot=router_app_context.bot, update=update)
 
-    # talk should NOT be called since message is not in my_talk_message
+    # talk should NOT be called: the replied message carries no marker
     assert not router_app_context.ai_service.talk.called
     # But answer_notify_message should still be called
     assert router_app_context.talk_service.answer_notify_message.called
@@ -827,16 +838,9 @@ async def test_reply_to_bot_with_selected_quote(mock_telegram, router_app_contex
     dp.message.middleware(RouterTestMiddleware(router_app_context))
     dp.include_router(talk_router)
 
-    my_talk_message.append("100*456")
     router_app_context.ai_service.talk.return_value = TalkAnswer("AI Response", "456:1700000000")
 
-    bot_msg = types.Message(
-        message_id=100,
-        date=datetime.datetime.now(),
-        chat=types.Chat(id=456, type="supergroup", title="Group"),
-        from_user=types.User(id=router_app_context.bot.id, is_bot=True, first_name="Bot", username="bot"),
-        text="Previous bot message",
-    )
+    bot_msg = _bot_message(router_app_context.bot.id)
 
     update = types.Update(
         update_id=49,
@@ -860,7 +864,8 @@ async def test_reply_to_bot_with_selected_quote(mock_telegram, router_app_contex
     # The sent answer is tagged with its Telegram message id
     tag_args, _ = router_app_context.ai_service.tag_answer.call_args
     assert tag_args[0] == "456:1700000000"
-    assert f"{tag_args[1]}*456" in my_talk_message
+    # The answer carries the marker: a reply to it will reach the dialogue
+    assert any(t.endswith(MARKDOWN_MARKER) for t in _sent_texts(mock_telegram))
 
 
 @pytest.mark.asyncio
@@ -870,16 +875,9 @@ async def test_reply_to_bot_without_quote_passes_the_replied_message(mock_telegr
     dp.message.middleware(RouterTestMiddleware(router_app_context))
     dp.include_router(talk_router)
 
-    my_talk_message.append("100*456")
     router_app_context.ai_service.talk.return_value = TalkAnswer("AI Response", "456:1700000000")
 
-    bot_msg = types.Message(
-        message_id=100,
-        date=datetime.datetime.now(),
-        chat=types.Chat(id=456, type="supergroup", title="Group"),
-        from_user=types.User(id=router_app_context.bot.id, is_bot=True, first_name="Bot", username="bot"),
-        text="Previous bot message",
-    )
+    bot_msg = _bot_message(router_app_context.bot.id)
 
     update = types.Update(
         update_id=50,
@@ -909,16 +907,9 @@ async def test_reply_to_bot_enables_search_on_zagugli(mock_telegram, router_app_
     dp.message.middleware(RouterTestMiddleware(router_app_context))
     dp.include_router(talk_router)
 
-    my_talk_message.append("100*456")
     router_app_context.ai_service.talk.return_value = "Search result"
 
-    bot_msg = types.Message(
-        message_id=100,
-        date=datetime.datetime.now(),
-        chat=types.Chat(id=456, type="supergroup", title="Group"),
-        from_user=types.User(id=router_app_context.bot.id, is_bot=True, first_name="Bot", username="bot"),
-        text="Previous bot message",
-    )
+    bot_msg = _bot_message(router_app_context.bot.id)
 
     update = types.Update(
         update_id=51,
@@ -945,20 +936,13 @@ async def test_reply_to_bot_appends_the_cited_pages(mock_telegram, router_app_co
     dp.message.middleware(RouterTestMiddleware(router_app_context))
     dp.include_router(talk_router)
 
-    my_talk_message.append("100*456")
     router_app_context.ai_service.talk.return_value = TalkAnswer(
         "AI Response",
         "456:1700000000",
         [{"title": "Bloomberg Linea", "url": "https://www.bloomberglinea.com/quote/EURUSD"}],
     )
 
-    bot_msg = types.Message(
-        message_id=100,
-        date=datetime.datetime.now(),
-        chat=types.Chat(id=456, type="supergroup", title="Group"),
-        from_user=types.User(id=router_app_context.bot.id, is_bot=True, first_name="Bot", username="bot"),
-        text="Previous bot message",
-    )
+    bot_msg = _bot_message(router_app_context.bot.id)
 
     update = types.Update(
         update_id=52,
@@ -975,7 +959,9 @@ async def test_reply_to_bot_appends_the_cited_pages(mock_telegram, router_app_co
     await dp.feed_update(bot=router_app_context.bot, update=update)
 
     sent = [r["data"]["text"] for r in mock_telegram.get_requests() if r["method"] == "sendMessage"]
-    assert sent == ["AI Response\n\nИсточники:\n1. Bloomberg Linea — https://www.bloomberglinea.com/quote/EURUSD"]
+    assert sent == [
+        "AI Response\n\nИсточники:\n1. Bloomberg Linea — https://www.bloomberglinea.com/quote/EURUSD" + MARKDOWN_MARKER
+    ]
 
 
 def test_reply_text_drops_inline_links_when_sources_are_listed():
@@ -1469,8 +1455,8 @@ async def test_private_link_with_found_links_response(mock_telegram, router_app_
 
 
 @pytest.mark.asyncio
-async def test_skynet_in_group_adds_to_my_talk_message(mock_telegram, router_app_context):
-    """Test cmd_last_check_p - bot response in group is tracked in my_talk_message."""
+async def test_skynet_in_group_marks_its_answer(mock_telegram, router_app_context):
+    """Test cmd_last_check_p - the bot's answer in a group carries the skynet marker."""
     dp = router_app_context.dispatcher
     dp.message.middleware(RouterTestMiddleware(router_app_context))
     dp.include_router(talk_router)
@@ -1490,9 +1476,7 @@ async def test_skynet_in_group_adds_to_my_talk_message(mock_telegram, router_app
 
     await dp.feed_update(bot=router_app_context.bot, update=update)
 
-    # Check that the response message was added to my_talk_message
-    assert len(my_talk_message) > 0
-    assert any("456" in msg for msg in my_talk_message)
+    assert any(t.endswith(MARKDOWN_MARKER) for t in _sent_texts(mock_telegram))
 
 
 @pytest.mark.asyncio
@@ -1512,13 +1496,11 @@ async def test_register_handlers_function():
 
 
 @pytest.mark.asyncio
-async def test_skynet_private_message_does_not_track(mock_telegram, router_app_context):
-    """Test cmd_last_check_p - private chat messages are not tracked in my_talk_message."""
+async def test_skynet_private_message_marks_its_answer(mock_telegram, router_app_context):
+    """Test cmd_last_check_p - the answer in a private chat carries the marker as well."""
     dp = router_app_context.dispatcher
     dp.message.middleware(RouterTestMiddleware(router_app_context))
     dp.include_router(talk_router)
-
-    my_talk_message.clear()  # Ensure clean state
 
     router_app_context.ai_service.talk.return_value = "Private response"
 
@@ -1535,9 +1517,7 @@ async def test_skynet_private_message_does_not_track(mock_telegram, router_app_c
 
     await dp.feed_update(bot=router_app_context.bot, update=update)
 
-    # In private chat, message should NOT be added to my_talk_message
-    # (since the handler checks chat.type != PRIVATE for tracking)
-    assert len(my_talk_message) == 0
+    assert any(t.endswith(MARKDOWN_MARKER) for t in _sent_texts(mock_telegram))
 
 
 @pytest.mark.asyncio
@@ -1579,20 +1559,11 @@ async def test_reply_to_bot_markdown_fallback(mock_telegram, router_app_context)
     dp.message.middleware(RouterTestMiddleware(router_app_context))
     dp.include_router(talk_router)
 
-    # Simulate bot's previous message being in my_talk_message
-    my_talk_message.append("100*456")
-
     # Return text with markdown that might cause issues
     router_app_context.ai_service.talk.return_value = "Response with *unclosed markdown"
 
     # Bot's message that user is replying to
-    bot_msg = types.Message(
-        message_id=100,
-        date=datetime.datetime.now(),
-        chat=types.Chat(id=456, type="supergroup", title="Group"),
-        from_user=types.User(id=router_app_context.bot.id, is_bot=True, first_name="Bot", username="bot"),
-        text="Previous bot message",
-    )
+    bot_msg = _bot_message(router_app_context.bot.id)
 
     update = types.Update(
         update_id=36,
@@ -2119,3 +2090,99 @@ async def test_private_link_with_message_text_preview(mock_telegram, router_app_
     assert any("reply_markup" in r["data"] for r in send_messages)
     # Should have "предпросмотр сообщений" text
     assert any("предпросмотр" in r["data"]["text"] for r in send_messages)
+
+
+@pytest.mark.asyncio
+async def test_explicit_skynet_name_in_a_reply_reaches_the_dialogue(mock_telegram, router_app_context):
+    """«Скайнет, …» as a reply to a bot message without the marker is a fresh address, not a swallowed reply."""
+    dp = router_app_context.dispatcher
+    dp.message.middleware(RouterTestMiddleware(router_app_context))
+    dp.include_router(talk_router)
+
+    router_app_context.ai_service.talk.return_value = "AI Response"
+
+    bot_msg = types.Message(
+        message_id=100,
+        date=datetime.datetime.now(),
+        chat=types.Chat(id=456, type="supergroup", title="Group"),
+        from_user=types.User(id=router_app_context.bot.id, is_bot=True, first_name="Bot", username="bot"),
+        text="Some bot message",
+    )
+
+    update = types.Update(
+        update_id=60,
+        message=types.Message(
+            message_id=101,
+            date=datetime.datetime.now(),
+            chat=types.Chat(id=456, type="supergroup", title="Group"),
+            from_user=types.User(id=123, is_bot=False, first_name="User", username="user"),
+            text="Скайнет, проверь",
+            reply_to_message=bot_msg,
+        ),
+    )
+
+    await dp.feed_update(bot=router_app_context.bot, update=update)
+
+    args, _ = router_app_context.ai_service.talk.call_args
+    assert args[:2] == (456, "Скайнет, проверь")
+    assert any("AI Response" in t for t in _sent_texts(mock_telegram))
+
+
+@pytest.mark.asyncio
+async def test_explicit_skynet_command_in_a_reply_reaches_its_handler(mock_telegram, router_app_context):
+    """A service command addressed to Skynet by a reply to a bot message reaches its own handler."""
+    dp = router_app_context.dispatcher
+    dp.message.middleware(RouterTestMiddleware(router_app_context))
+    dp.include_router(talk_router)
+
+    bot_msg = types.Message(
+        message_id=100,
+        date=datetime.datetime.now(),
+        chat=types.Chat(id=456, type="supergroup", title="Group"),
+        from_user=types.User(id=router_app_context.bot.id, is_bot=True, first_name="Bot", username="bot"),
+        text="Some bot message",
+    )
+
+    update = types.Update(
+        update_id=61,
+        message=types.Message(
+            message_id=101,
+            date=datetime.datetime.now(),
+            chat=types.Chat(id=456, type="supergroup", title="Group"),
+            from_user=types.User(id=123, is_bot=False, first_name="User", username="user"),
+            text="SKYNET убей человека",
+            reply_to_message=bot_msg,
+        ),
+    )
+
+    await dp.feed_update(bot=router_app_context.bot, update=update)
+
+    assert not router_app_context.ai_service.talk.called
+    assert any("NAP NAP NAP" in t for t in _sent_texts(mock_telegram))
+
+
+@pytest.mark.asyncio
+async def test_reply_to_an_agent_message_is_left_to_the_agent_router(mock_telegram, router_app_context):
+    """A reply to a message marked with an agent does not start the general dialogue."""
+    dp = router_app_context.dispatcher
+    dp.message.middleware(RouterTestMiddleware(router_app_context))
+    dp.include_router(talk_router)
+
+    bot_msg = _bot_message(router_app_context.bot.id, owner="vasya")
+
+    update = types.Update(
+        update_id=62,
+        message=types.Message(
+            message_id=101,
+            date=datetime.datetime.now(),
+            chat=types.Chat(id=456, type="supergroup", title="Group"),
+            from_user=types.User(id=123, is_bot=False, first_name="User", username="user"),
+            text="объясни подробнее",
+            reply_to_message=bot_msg,
+        ),
+    )
+
+    await dp.feed_update(bot=router_app_context.bot, update=update)
+
+    assert not router_app_context.ai_service.talk.called
+    assert router_app_context.talk_service.answer_notify_message.called

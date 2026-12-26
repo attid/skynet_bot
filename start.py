@@ -108,6 +108,9 @@ async def on_shutdown(bot: Bot):
     if app_context_module.app_context and app_context_module.app_context.stellar_notification_service:
         await app_context_module.app_context.stellar_notification_service.stop()
 
+    if app_context_module.app_context and app_context_module.app_context.agent_service is not None:
+        await app_context_module.app_context.agent_service.stop_server()
+
     for task in global_tasks:
         task.cancel()
 
@@ -224,6 +227,12 @@ async def main():
     app_context_module.app_context = app_context_middleware.app_context
 
     global_tasks.append(asyncio.create_task(load_globals(AsyncSessionPool, bot, app_context_middleware.app_context)))
+
+    # Agent API (Harness): publications from the agents; opened only with a token
+    app_context_middleware.app_context.init_agent_service(bot, redis)
+    agent_service = app_context_middleware.app_context.agent_service
+    if agent_service is not None:
+        await agent_service.start_server(config.agent_webhook_port)
 
     # Start health server for Docker healthcheck
     _health_runner = await start_health_server(app_context_middleware.app_context.bot_state_service)

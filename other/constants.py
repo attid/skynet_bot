@@ -1,4 +1,6 @@
+from dataclasses import dataclass
 from enum import Enum
+import re
 
 # Text constants
 adv_text = ""  # Placeholder for advertisement text, used in miniapps_tools.py
@@ -90,3 +92,59 @@ class BotValueTypes(Enum):
     Selfmod = 47
     SelfmodActiveVotes = 48
     SelfmodWarnings = 49
+
+
+# --- External agents (Harness) ---
+
+#: Names the general Skynet answers to; no agent may take or extend them.
+SKYNET_NAMES: tuple[str, ...] = ("skynet", "скайнет", "skynet4", "скайнет4")
+
+#: Marker owner of the general Skynet dialogue; reserved, no agent may use it.
+SKYNET_OWNER = "skynet"
+
+_OWNER_PATTERN = re.compile(r"[a-z0-9_-]+")
+
+
+@dataclass(frozen=True)
+class Agent:
+    """A Harness agent: how it is addressed, where it is allowed and where its API lives."""
+
+    # Invocation word at the start of a message, matched case-insensitively.
+    name: str
+    # ASCII id: the marker owner of its published messages and the "agent" field of the API.
+    owner: str
+    # Group chats where it may be addressed and where it may publish.
+    chat_ids: tuple[int, ...]
+    # Harness base url; several agents may share one.
+    url: str
+
+
+AGENTS: tuple[Agent, ...] = (
+    Agent(name="Вася", owner="vasya", chat_ids=(MTLChats.USDMMGroup,), url="http://harness:8000"),
+)
+
+
+def validate_agents(agents: tuple[Agent, ...]) -> None:
+    """Fail fast on an agent list that would make routing ambiguous."""
+    owners: set[str] = set()
+    names_by_chat: dict[int, set[str]] = {}
+    for agent in agents:
+        owner = agent.owner
+        if not _OWNER_PATTERN.fullmatch(owner) or owner == SKYNET_OWNER:
+            raise ValueError(f"agent owner must be [a-z0-9_-]+ other than {SKYNET_OWNER!r}: {owner!r}")
+        if owner in owners:
+            raise ValueError(f"duplicate agent owner: {owner!r}")
+        owners.add(owner)
+        name = agent.name.casefold()
+        if not name or not agent.chat_ids or not agent.url:
+            raise ValueError(f"agent {owner!r} needs a name, chat ids and a url")
+        if any(name.startswith(reserved) or reserved.startswith(name) for reserved in SKYNET_NAMES):
+            raise ValueError(f"agent name {agent.name!r} clashes with a Skynet name")
+        for chat_id in agent.chat_ids:
+            names = names_by_chat.setdefault(chat_id, set())
+            if name in names:
+                raise ValueError(f"two agents named {agent.name!r} in chat {chat_id}")
+            names.add(name)
+
+
+validate_agents(AGENTS)

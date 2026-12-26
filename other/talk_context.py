@@ -9,6 +9,8 @@ from typing import Optional
 
 from aiogram.types import Message
 
+from other.bot_marker import strip_marker
+
 SEPARATOR = "\n================\n"
 
 
@@ -31,7 +33,7 @@ def talk_context_from_message(message: Message) -> Optional[TalkContext]:
     """Build the talk context of a message; ``None`` when it carries nothing worth passing."""
     reply = message.reply_to_message
     quote = getattr(message, "quote", None)
-    quote_text = (quote.text if quote else None) or None
+    quote_text = strip_marker((quote.text if quote else None) or None) or None
     author = message.from_user.full_name if message.from_user else None
     if reply is None and not quote_text and not author:
         return None
@@ -41,7 +43,7 @@ def talk_context_from_message(message: Message) -> Optional[TalkContext]:
         author=author,
         quote=quote_text,
         reply_message_id=reply.message_id if reply is not None else None,
-        reply_text=(reply.text or reply.caption or None) if reply is not None else None,
+        reply_text=strip_marker((reply.text or reply.caption or None) if reply is not None else None) or None,
         reply_author=reply_author,
     )
 

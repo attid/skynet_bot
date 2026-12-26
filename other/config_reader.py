@@ -68,6 +68,10 @@ class Settings(BaseSettings):
     webhook_port: int = 8081
     notifier_auth_token: str | None = None  # Bearer token for notifier API
 
+    # External agents (Harness): the shared Bearer token and the inbound API port
+    agents_auth_token: SecretStr | None = None
+    agent_webhook_port: int = 8082
+
     model_config = SettingsConfigDict(
         env_file=dotenv_path,
         env_file_encoding="utf-8",

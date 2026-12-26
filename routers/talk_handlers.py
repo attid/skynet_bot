@@ -20,7 +20,8 @@ from other.aiogram_tools import (
     has_words,
     message_full_text,
 )
-from other.constants import MTLChats, BotValueTypes
+from other.bot_marker import NotAddressedTo, marker_html, marker_markdown, owner_of
+from other.constants import MTLChats, BotValueTypes, SKYNET_NAMES, SKYNET_OWNER
 from services.command_registry_service import update_command_info
 from other.pyro_tools import extract_telegram_info, pyro_update_msg_info
 from other.miniapps_tools import miniapps
@@ -29,8 +30,6 @@ from services.app_context import AppContext
 from services.skyuser import SkyUser
 
 router = Router()
-
-my_talk_message = []
 
 MAX_SOURCES_IN_REPLY = 3
 _MARKDOWN_SPECIAL = re.compile(r"([_*\[`])")
@@ -113,17 +112,23 @@ async def cmd_comment(message: Message, app_context: AppContext):
 
     msg = await ai_service.talk_get_comment(message.chat.id, msg)
 
-    msg = await message.reply_to_message.reply(msg)
-    my_talk_message.append(f"{msg.message_id}*{msg.chat.id}")
+    await message.reply_to_message.reply(msg + marker_html(SKYNET_OWNER))
 
 
-@router.message(F.text, F.reply_to_message, ReplyToBot(), F.chat.type != ChatType.PRIVATE)
+@router.message(F.text, F.reply_to_message, ReplyToBot(), F.chat.type != ChatType.PRIVATE, NotAddressedTo(SKYNET_NAMES))
 async def cmd_last_check_reply_to_bot(message: Message, app_context: AppContext):
+    """Continue the general dialogue by a reply to its own answer.
+
+    A reply that names the general Skynet does not land here (``NotAddressedTo``): it
+    reaches the ``StartText`` handlers like a fresh address. Service replies keep their
+    notification handling below.
+    """
     if not app_context or not app_context.ai_service or not app_context.talk_service:
         raise ValueError("app_context with ai_service and talk_service required")
     ai_service = cast(Any, app_context.ai_service)
     talk_service = cast(Any, app_context.talk_service)
-    if message.reply_to_message and f"{message.reply_to_message.message_id}*{message.chat.id}" in my_talk_message:
+    reply = message.reply_to_message
+    if reply is not None and owner_of(reply) == SKYNET_OWNER:
         # answer on bot message
         text = message.text or ""
         answer = await ai_service.talk(
@@ -134,10 +139,11 @@ async def cmd_last_check_reply_to_bot(message: Message, app_context: AppContext)
         )
 
         try:
-            msg = await message.reply(_reply_text(answer, markdown=True), parse_mode=ParseMode.MARKDOWN)
+            msg = await message.reply(
+                _reply_text(answer, markdown=True) + marker_markdown(SKYNET_OWNER), parse_mode=ParseMode.MARKDOWN
+            )
         except Exception:
-            msg = await message.reply(_reply_text(answer, markdown=False))
-        my_talk_message.append(f"{msg.message_id}*{msg.chat.id}")
+            msg = await message.reply(_reply_text(answer, markdown=False) + marker_html(SKYNET_OWNER))
         await ai_service.tag_answer(getattr(answer, "answer_key", None), msg.message_id)
 
     await talk_service.answer_notify_message(message, app_context)
@@ -382,17 +388,19 @@ async def cmd_last_check_p(message: Message, session: AsyncSession, bot: Bot, ap
     if answer is None:
         answer = "=( connection error, retry again )="
     try:
-        msg = await message.reply(_reply_text(answer, markdown=True), parse_mode=ParseMode.MARKDOWN)
+        msg = await message.reply(
+            _reply_text(answer, markdown=True) + marker_markdown(SKYNET_OWNER), parse_mode=ParseMode.MARKDOWN
+        )
     except TelegramBadRequest:
         try:
             msg = await message.reply(
-                html_decoration.quote(_reply_text(answer, markdown=False)), parse_mode=ParseMode.HTML
+                html_decoration.quote(_reply_text(answer, markdown=False)) + marker_html(SKYNET_OWNER),
+                parse_mode=ParseMode.HTML,
             )
         except TelegramBadRequest:
-            msg = await message.reply(html_decoration.quote(_reply_text(answer, markdown=False)))
-    if message.chat.type != ChatType.PRIVATE:
-        # на случай вызова из /skynet
-        my_talk_message.append(f"{msg.message_id}*{msg.chat.id}")
+            msg = await message.reply(
+                html_decoration.quote(_reply_text(answer, markdown=False)) + marker_html(SKYNET_OWNER)
+            )
     await ai_service.tag_answer(getattr(answer, "answer_key", None), msg.message_id)
 
 
