@@ -40,6 +40,7 @@ class MTLChats:
     BotsChanel = -1002263825546
     MTLIDGroup = -1001713504799  # MTL ID Group
     MTLACouncilChannel = -1002042260878  # канал совета МТЛА (Council Announcements)
+    MTLASec = -1002162253077  # MTLA secr
 
 
 class BotValueTypes(Enum):
@@ -120,7 +121,17 @@ class Agent:
 
 
 AGENTS: tuple[Agent, ...] = (
-    Agent(name="Вася", owner="vasya", chat_ids=(MTLChats.USDMMGroup,), url="http://harness:8000"),
+    Agent(
+        name="Ася",
+        owner="asya",
+        chat_ids=(
+            MTLChats.MTLASec,
+            MTLChats.TestGroup,
+        ),
+        url="http://harness:8000",
+    ),
+    Agent(name="Вася", owner="vasya", chat_ids=(MTLChats.TestGroup,), url="http://harness:8000"),
+    Agent(name="Лета", owner="leta", chat_ids=(MTLChats.USDMMGroup, MTLChats.TestGroup), url="http://harness:8000"),
 )
 
 
