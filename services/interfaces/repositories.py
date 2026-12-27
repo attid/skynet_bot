@@ -232,6 +232,10 @@ class IAgentMessagesRepository(Protocol):
         """The earliest archived message of the chat that carries the file, or ``None``."""
         ...
 
+    async def find_file_by_unique_id(self, chat_id: int, file_unique_id: str) -> Any:
+        """The same by ``file_unique_id``: one file reaches the bot under several file ids."""
+        ...
+
     async def list_messages(self, chat_id: int, query: Any) -> List[Any]:
         """Read one page of the chat's history, oldest first."""
         ...
