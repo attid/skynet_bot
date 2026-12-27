@@ -63,7 +63,11 @@ _MARKUP_ERROR_HINTS = ("entit", "parse", "tag", "reserved", "unsupported")
 
 
 class _Invalid(Exception):
-    """A publication field of the wrong type or value."""
+    """A request field of the wrong type or value; the message names the field."""
+
+    def __init__(self, details: str) -> None:
+        super().__init__(details)
+        self.details = details
 
 
 @dataclass(frozen=True)
@@ -84,36 +88,67 @@ class _Target:
     reply_to_message_id: int | None
 
 
-def _error(status: int, code: str) -> web.Response:
+def _error(status: int, code: str, details: str | None = None) -> web.Response:
+    """An error in the JSON of the contract; ``details`` names the field when there is one."""
     if code == "duplicate":
         return web.json_response({"ok": False, "duplicate": True}, status=status)
-    return web.json_response({"ok": False, "error": code}, status=status)
+    body: dict[str, Any] = {"ok": False, "error": code}
+    if details:
+        body["details"] = details
+    return web.json_response(body, status=status)
+
+
+@web.middleware
+async def _json_errors(request: web.Request, handler: Any) -> web.StreamResponse:
+    """Whatever a handler does not name itself is still answered in JSON, never as a bare 500.
+
+    A storage that is gone must not turn into ``text/plain``: the caller gets the
+    ``internal_error`` of the contract and can tell it from its own mistakes.
+    """
+    try:
+        return await handler(request)
+    except web.HTTPException:
+        raise
+    except Exception as exc:
+        # The database error itself is safe to log; a wrapper could carry row values.
+        reason = getattr(exc, "orig", None) or exc
+        logger.error(
+            "agent API failed: {} {} -> {}: {}", request.method, request.path, type(exc).__name__, str(reason)[:200]
+        )
+        return _error(500, "internal_error")
 
 
 def _is_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _optional_int(value: Any) -> int | None:
+def _optional_int(value: Any, name: str) -> int | None:
     if value is None:
         return None
     if _is_int(value):
         return value
-    raise _Invalid
+    raise _Invalid(f"{name} must be an integer")
 
 
-def _optional_id(value: Any) -> str | None:
+def _optional_id(value: Any, name: str) -> str | None:
     if value is None:
         return None
     if isinstance(value, str) and _ID_PATTERN.fullmatch(value):
         return value
-    raise _Invalid
+    raise _Invalid(f"{name} must be 1-64 characters: letters, digits, underscore or dash")
 
 
-def _query_int(value: Any) -> int:
+def _required_id(value: Any, name: str) -> str:
+    found = _optional_id(value, name)
+    if found is None:
+        raise _Invalid(f"{name} is required")
+    return found
+
+
+def _query_int(value: Any, name: str) -> int:
     if isinstance(value, str) and _INT.fullmatch(value):
         return int(value)
-    raise _Invalid
+    raise _Invalid(f"{name} must be an integer")
 
 
 def _find_agent(name: Any) -> Agent | None:
@@ -268,7 +303,7 @@ class AgentService:
 
     def build_app(self) -> web.Application:
         """The aiohttp application of the agent API."""
-        app = web.Application(client_max_size=FILE_LIMIT_BYTES + UPLOAD_OVERHEAD_BYTES)
+        app = web.Application(client_max_size=FILE_LIMIT_BYTES + UPLOAD_OVERHEAD_BYTES, middlewares=[_json_errors])
         app.add_routes(
             [
                 web.post(PATH_PUBLISH, self.handle_publish),
@@ -333,9 +368,9 @@ class AgentService:
         if agent is None:
             return _error(403, "agent_forbidden")
         try:
-            chat_id = _query_int(request.query.get("chat_id"))
-        except _Invalid:
-            return _error(400, "invalid_request")
+            chat_id = _query_int(request.query.get("chat_id"), "chat_id")
+        except _Invalid as exc:
+            return _error(400, "invalid_request", exc.details)
         if chat_id not in agent.chat_ids:
             return _error(403, "chat_forbidden")
         if self.history is None:
@@ -344,8 +379,8 @@ class AgentService:
             history_filter = parse_history_filter(request.query)
             size = parse_page_size(request.query)
             page = await self.history.page(chat_id, history_filter, request.query.get("cursor"), size)
-        except HistoryQueryError:
-            return _error(400, "invalid_request")
+        except HistoryQueryError as exc:
+            return _error(400, "invalid_request", str(exc))
         return web.json_response(
             {
                 "chat_id": chat_id,
@@ -366,9 +401,9 @@ class AgentService:
         if agent is None:
             return _error(403, "agent_forbidden")
         try:
-            chat_id = _query_int(request.query.get("chat_id"))
-        except _Invalid:
-            return _error(400, "invalid_request")
+            chat_id = _query_int(request.query.get("chat_id"), "chat_id")
+        except _Invalid as exc:
+            return _error(400, "invalid_request", exc.details)
         if chat_id not in agent.chat_ids:
             return _error(403, "chat_forbidden")
         if self.files is None:
@@ -395,21 +430,21 @@ class AgentService:
         try:
             body = await request.json()
         except (ValueError, UnicodeDecodeError):
-            return _error(400, "invalid_request")
+            return _error(400, "invalid_request", "body is not JSON")
         if not isinstance(body, dict):
-            return _error(400, "invalid_request")
+            return _error(400, "invalid_request", "body must be a JSON object")
         agent = _find_agent(body.get("agent"))
         if agent is None:
             return _error(403, "agent_forbidden")
         chat_id = body.get("chat_id")
         if not _is_int(chat_id):
-            return _error(400, "invalid_request")
+            return _error(400, "invalid_request", "chat_id must be an integer")
         if chat_id not in agent.chat_ids:
             return _error(403, "chat_forbidden")
         try:
             fields = _validate_publication(body)
-        except _Invalid:
-            return _error(400, "invalid_request")
+        except _Invalid as exc:
+            return _error(400, "invalid_request", exc.details)
         if len(fields["text"]) > TEXT_LIMIT:
             return _error(400, "text_too_long")
 
@@ -429,27 +464,35 @@ class AgentService:
         except web.HTTPRequestEntityTooLarge:
             return _error(413, "file_too_large")
         metadata = form.get("metadata")
+        if isinstance(metadata, (bytes, bytearray)):
+            # A part that came with a content type (httpx adds one) is handed over as bytes.
+            try:
+                metadata = bytes(metadata).decode("utf-8")
+            except UnicodeDecodeError:
+                metadata = None
         upload: Any = form.get("file")  # a file field: aiohttp leaves this type unannotated
-        if not isinstance(metadata, str) or isinstance(upload, str) or upload is None:
-            return _error(400, "invalid_request")
+        if not isinstance(metadata, str):
+            return _error(400, "invalid_request", "the metadata part is missing or not UTF-8")
+        if isinstance(upload, str) or upload is None:
+            return _error(400, "invalid_request", "the file part is missing")
         try:
             body = json.loads(metadata)
         except ValueError:
-            return _error(400, "invalid_request")
+            return _error(400, "invalid_request", "metadata is not JSON")
         if not isinstance(body, dict):
-            return _error(400, "invalid_request")
+            return _error(400, "invalid_request", "metadata must be a JSON object")
         agent = _find_agent(body.get("agent"))
         if agent is None:
             return _error(403, "agent_forbidden")
         chat_id = body.get("chat_id")
         if not _is_int(chat_id):
-            return _error(400, "invalid_request")
+            return _error(400, "invalid_request", "chat_id must be an integer")
         if chat_id not in agent.chat_ids:
             return _error(403, "chat_forbidden")
         try:
             fields = _validate_upload(body)
-        except _Invalid:
-            return _error(400, "invalid_request")
+        except _Invalid as exc:
+            return _error(400, "invalid_request", exc.details)
         content = upload.file.read()
         if len(content) > FILE_LIMIT_BYTES:
             return _error(413, "file_too_large")
@@ -568,25 +611,22 @@ def _validate_upload(body: dict[str, Any]) -> dict[str, Any]:
     """The metadata of a file publication with their types and the caption length checked."""
     kind = body.get("kind")
     if kind not in FILE_KINDS:
-        raise _Invalid
+        raise _Invalid("kind must be document or photo")
     caption = body.get("caption")
     if not isinstance(caption, str) or not caption.strip():
-        raise _Invalid
+        raise _Invalid("caption must be a non-empty string")
     parse_mode = body.get("parse_mode")
     if parse_mode not in (None, "html"):
-        raise _Invalid
+        raise _Invalid("parse_mode must be null or html")
     # The caption must leave one character of the Telegram limit to the marker.
     shown = visible_text(caption) if parse_mode == "html" else caption
     if len(shown) >= CAPTION_LIMIT:
-        raise _Invalid
-    message_id = _optional_id(body.get("message_id"))
-    if message_id is None:
-        raise _Invalid
+        raise _Invalid(f"caption leaves no room for the marker: {len(shown)} visible characters")
     return {
-        "message_id": message_id,
-        "request_id": _optional_id(body.get("request_id")),
-        "thread_id": _optional_int(body.get("thread_id")),
-        "reply_to_message_id": _optional_int(body.get("reply_to_message_id")),
+        "message_id": _required_id(body.get("message_id"), "message_id"),
+        "request_id": _optional_id(body.get("request_id"), "request_id"),
+        "thread_id": _optional_int(body.get("thread_id"), "thread_id"),
+        "reply_to_message_id": _optional_int(body.get("reply_to_message_id"), "reply_to_message_id"),
         "kind": kind,
         "caption": caption,
         "parse_mode": parse_mode,
@@ -597,18 +637,15 @@ def _validate_publication(body: dict[str, Any]) -> dict[str, Any]:
     """The publication fields of the contract with their types checked."""
     text = body.get("text")
     if not isinstance(text, str) or not text:
-        raise _Invalid
+        raise _Invalid("text must be a non-empty string")
     parse_mode = body.get("parse_mode")
     if parse_mode not in (None, "html"):
-        raise _Invalid
-    message_id = _optional_id(body.get("message_id"))
-    if message_id is None:
-        raise _Invalid
+        raise _Invalid("parse_mode must be null or html")
     return {
-        "message_id": message_id,
-        "request_id": _optional_id(body.get("request_id")),
-        "thread_id": _optional_int(body.get("thread_id")),
-        "reply_to_message_id": _optional_int(body.get("reply_to_message_id")),
+        "message_id": _required_id(body.get("message_id"), "message_id"),
+        "request_id": _optional_id(body.get("request_id"), "request_id"),
+        "thread_id": _optional_int(body.get("thread_id"), "thread_id"),
+        "reply_to_message_id": _optional_int(body.get("reply_to_message_id"), "reply_to_message_id"),
         "text": text,
         "parse_mode": parse_mode,
     }

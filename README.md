@@ -25,8 +25,8 @@
 1. Подготовьте конфигурацию окружения (`.env`). Его использует и приложение, и Alembic.
 2. Соберите образы: `docker compose build`.
 3. Запустите стек: `docker compose up -d`.
-4. Первым делом стартует сервис `migrations`: он применит `alembic upgrade head` и завершится.
-5. После успешного применения миграций автоматически стартует основной сервис `bot`, а также вспомогательные `postgres` и `redis`.
+4. Бот при старте сам доводит схему базы до головы (`alembic upgrade head`) под advisory-блокировкой PostgreSQL — так же, как и в Swarm-стеке. При ошибке миграции бот не стартует и пишет причину в лог.
+5. Стек поднимает `bot` и вспомогательные `postgres` и `redis`; `bot` ждёт готовности базы и применяет миграции при своём старте.
 6. Для просмотра логов используйте `docker compose logs -f bot`.
 
 
@@ -54,6 +54,6 @@ uv run pytest -q
 
 - Остановить стек: `docker compose down`.
 - Перезапустить бота: `docker compose restart bot`.
-- Ручной прогон миграций (при необходимости): `docker compose run --rm migrations`.
+- Ручной прогон миграций (при необходимости): `docker compose exec bot uv run --no-sync alembic -c shared/infrastructure/database/alembic/alembic.ini upgrade head`.
 
 Перед запуском в production убедитесь, что значения в `.env` соответствуют боевой инфраструктуре и что доступ к PostgreSQL и Redis ограничен.

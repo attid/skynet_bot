@@ -14,8 +14,6 @@ services:
       WEBHOOK_PUBLIC_URL: http://bot:8081/webhook
       WEBHOOK_PORT: "8081"
     depends_on:
-      migrations:
-        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
@@ -27,20 +25,6 @@ services:
       timeout: 10s
       start_period: 120s
       retries: 3
-
-  migrations:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    command: ["alembic", "-c", "shared/infrastructure/database/alembic/alembic.ini", "upgrade", "head"]
-    env_file:
-      - .env.example
-    environment:
-      POSTGRES_URL: postgresql://bot:bot_password@postgres:5432/mtldb
-    depends_on:
-      postgres:
-        condition: service_healthy
-    restart: "no"
 
   redis:
     image: redis:7-alpine

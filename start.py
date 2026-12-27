@@ -2,6 +2,8 @@
 import asyncio
 import importlib
 import os
+from alembic import command
+from alembic.script import ScriptDirectory
 from contextlib import suppress
 
 # Third-party imports
@@ -20,6 +22,7 @@ from aiogram.types import (
 )
 from loguru import logger
 from redis.asyncio import Redis
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # Local application imports
@@ -51,6 +54,78 @@ _reboot_flag = False
 
 GIT_COMMIT = os.environ.get("GIT_COMMIT", "unknown")
 logger.info(f"start (commit: {GIT_COMMIT})")
+
+#: Key of the PostgreSQL advisory lock that lets only one starting replica migrate.
+MIGRATION_LOCK_ID = 2026122701
+#: How long a starting replica waits for that lock before it gives up.
+MIGRATION_LOCK_TIMEOUT = "5min"
+ALEMBIC_INI = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "shared", "infrastructure", "database", "alembic", "alembic.ini"
+)
+
+
+def _alembic_config():
+    from alembic.config import Config
+
+    config = Config(ALEMBIC_INI)
+    # The migration environment imports the project: it needs the repository root.
+    config.set_main_option("prepend_sys_path", os.path.dirname(os.path.abspath(__file__)))
+    return config
+
+
+def _current_revision(config) -> str:
+    """What ``alembic_version`` holds now: a revision id, or ``empty`` for a database without it."""
+    lines: list[str] = []
+    config.print_stdout = lines.append
+    command.current(config)
+    return lines[0].split()[0] if lines else "empty"
+
+
+def _pending_revisions(config, before: str) -> list[str]:
+    """The revisions a start will apply, oldest first."""
+    head = None if before == "empty" else before
+    pending = [revision.revision for revision in ScriptDirectory.from_config(config).iterate_revisions("head", head)]
+    return pending[::-1]
+
+
+async def apply_db_migrations() -> str:
+    """Bring the database schema to head. Returns the revision reached.
+
+    Runs on every start: a Swarm stack or a service re-created from a new image
+    has no one-shot migration job to rely on. Concurrent starts take turns on an
+    advisory lock, so only one of them migrates while the rest find the schema
+    ready. A failed migration stops the bot: working on a schema that was never
+    fully built is worse than not starting at all.
+    """
+    config = _alembic_config()
+    async with async_engine.connect() as connection:
+        # SET takes no bind parameters; set_config does.
+        await connection.execute(
+            text("SELECT set_config('lock_timeout', :timeout, false)"), {"timeout": MIGRATION_LOCK_TIMEOUT}
+        )
+        try:
+            await connection.execute(text("SELECT pg_advisory_lock(:key)"), {"key": MIGRATION_LOCK_ID})
+        finally:
+            # The timeout was for this wait only; the connection goes back to the pool afterwards.
+            await connection.execute(text("RESET lock_timeout"))
+        try:
+            before = await asyncio.to_thread(_current_revision, config)
+            pending = _pending_revisions(config, before)
+            if pending:
+                logger.info("database migrations pending: {}", ", ".join(pending))
+            await asyncio.to_thread(command.upgrade, config, "head")
+            after = await asyncio.to_thread(_current_revision, config)
+        except Exception:
+            logger.exception("database migration failed, the bot does not start")
+            raise
+        finally:
+            with suppress(Exception):
+                await connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": MIGRATION_LOCK_ID})
+    if pending:
+        logger.info("database migrations applied: {} -> {} ({} revision(s))", before, after, len(pending))
+    else:
+        logger.info("database schema is up to date: {}", after)
+    return after
 
 
 async def set_commands(bot):
@@ -164,6 +239,9 @@ async def load_routers(dp: Dispatcher, bot: Bot):
 
 async def main():
     logger.add("logs/skynet.log", rotation="1 MB", level="INFO")
+
+    # First of all: the schema has to be ready before anything touches the database.
+    await apply_db_migrations()
 
     # Creating bot and its dispatcher
     if config.telegram_api_url:

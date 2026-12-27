@@ -48,6 +48,16 @@ async def api(router_bot, memory_redis, agent_token, agents, agent_archive):
     await client.close()
 
 
+async def _refused(response, status, code):
+    """A refusal has the code of the contract; an invalid request also names its field."""
+    assert response.status == status
+    assert response.content_type == "application/json"
+    body = await response.json()
+    details = body.pop("details", None)
+    assert body == {"ok": False, "error": code}
+    return details
+
+
 def _rich_requests(mock_telegram):
     return [r["data"] for r in mock_telegram.get_requests() if r["method"] == "sendRichMessage"]
 
@@ -323,7 +333,11 @@ async def test_publish_rejects_invalid_fields(api, mock_telegram, memory_redis, 
     response = await client.post("/agent/v1/messages", json=_publication(**changes), headers=AUTH)
 
     assert response.status == 400
-    assert await response.json() == {"ok": False, "error": error}
+    body = await response.json()
+    details = body.pop("details", None)
+    assert body == {"ok": False, "error": error}
+    if error == "invalid_request":
+        assert details  # the field that failed is named
     assert mock_telegram.get_requests() == []
     assert memory_redis.values == {}
 
@@ -335,7 +349,8 @@ async def test_publish_rejects_a_body_that_is_not_a_json_object(api, mock_telegr
     response = await client.post("/agent/v1/messages", data=body, headers={**AUTH, "Content-Type": "application/json"})
 
     assert response.status == 400
-    assert await response.json() == {"ok": False, "error": "invalid_request"}
+    details = await _refused(response, 400, "invalid_request")
+    assert details  # the field that failed is named
     assert mock_telegram.get_requests() == []
 
 
@@ -557,7 +572,8 @@ async def test_history_rejects_what_it_cannot_read(api, agent_archive, extra):
     response = await client.get(HISTORY, params={"agent": "vasya", "chat_id": "456", **extra}, headers=AUTH)
 
     assert response.status == 400
-    assert await response.json() == {"ok": False, "error": "invalid_request"}
+    details = await _refused(response, 400, "invalid_request")
+    assert details  # the field that failed is named
     assert agent_archive.calls == []
 
 
@@ -890,7 +906,8 @@ async def test_a_file_publication_with_bad_metadata_is_refused(api, mock_telegra
     response = await _post_file(client, _upload(**changes))
 
     assert response.status == 400
-    assert await response.json() == {"ok": False, "error": "invalid_request"}
+    details = await _refused(response, 400, "invalid_request")
+    assert details  # the field that failed is named
     assert mock_telegram.get_requests() == []
     assert memory_redis.values == {}
 
@@ -1016,3 +1033,102 @@ async def test_without_redis_an_album_element_still_goes_to_the_agent(api):
 
     assert await service.admit_task(_album_element("900"), VASYA) is True
     assert await service.admit_task(_album_element("900"), VASYA) is True
+
+
+# === Production lessons of 2026-12-27 ===
+
+
+async def test_a_file_published_the_way_harness_does_it_is_accepted(api, mock_telegram, agent_archive):
+    """httpx sends the metadata part with a content type, and aiohttp then hands it over as bytes."""
+    _, client = api
+    metadata = {
+        "agent": "vasya",
+        "message_id": "4bbb7e7d6b0a4d4e9a1b2c3d4e5f6071",
+        "chat_id": 456,
+        "kind": "document",
+        "caption": "Вот файл",
+    }
+    files = {
+        "metadata": (None, json.dumps(metadata, ensure_ascii=False), "application/json"),
+        "file": ("test.csv", b"a,b\n1,2\n", "text/csv"),
+    }
+
+    async with aiohttp.ClientSession(base_url=str(client.make_url("")).rstrip("/")) as http:
+        async with http.post("/agent/v1/messages", data=_multipart(files), headers=AUTH) as response:
+            assert response.status == 200
+            assert await response.json() == {"ok": True, "message_id": 1001, "chat_id": 456}
+
+    sent = _sends(mock_telegram, "sendDocument")[0]
+    assert sent["document"]["filename"] == "test.csv" and sent["document"]["size"] == len(b"a,b\n1,2\n")
+    assert agent_archive.of(1001, 456).text == "Вот файл"
+
+
+def _multipart(files):
+    """The multipart body httpx builds for ``files``: a data part with a content type, a file part."""
+    form = aiohttp.FormData()
+    for name, (filename, content, content_type) in files.items():
+        form.add_field(name, content, filename=filename, content_type=content_type)
+    return form
+
+
+async def test_the_same_form_sent_by_httpx_itself(api, mock_telegram, agent_archive):
+    import httpx
+
+    _, client = api
+    files = {
+        "metadata": (None, json.dumps(_upload(caption="Отчёт"), ensure_ascii=False), "application/json"),
+        "file": ("report.csv", b"x\n", "text/csv"),
+    }
+
+    async with httpx.AsyncClient(base_url=str(client.make_url("")).rstrip("/")) as http:
+        response = await http.post("/agent/v1/messages", files=files, headers=AUTH)
+
+    assert response.status_code == 200
+    assert len(_sends(mock_telegram, "sendDocument")) == 1
+
+
+async def test_an_invalid_field_is_named_in_the_refusal(api, mock_telegram):
+    _, client = api
+
+    response = await client.post("/agent/v1/messages", json=_publication(text="x", parse_mode="markdown"), headers=AUTH)
+
+    assert await _refused(response, 400, "invalid_request") == "parse_mode must be null or html"
+
+    response = await client.get(HISTORY, params={"agent": "vasya", "chat_id": "abc"}, headers=AUTH)
+    assert await _refused(response, 400, "invalid_request") == "chat_id must be an integer"
+
+
+async def test_a_storage_that_is_down_is_a_json_error_not_a_bare_500(api, agent_archive, memory_redis):
+    _, client = api
+    mine = {"agent": "vasya", "chat_id": "456"}
+    down = RuntimeError('relation "agent_messages" does not exist')
+
+    async def failing(*args, **kwargs):
+        raise down
+
+    agent_archive.list_messages = failing
+    history = await client.get(HISTORY, params=mine, headers=AUTH)
+    assert await _refused(history, 500, "internal_error") is None
+
+    agent_archive.find_file = failing
+    file = await client.get(FILES.format(file_id="doc"), params=mine, headers=AUTH)
+    assert await _refused(file, 500, "internal_error") is None
+
+    original_set = memory_redis.set
+
+    async def redis_down(*args, **kwargs):
+        raise down
+
+    memory_redis.set = redis_down
+    publish = await client.post("/agent/v1/messages", json=_publication(), headers=AUTH)
+    assert await _refused(publish, 500, "internal_error") is None
+    memory_redis.set = original_set
+
+
+async def test_an_unknown_route_stays_a_plain_404(api):
+    """Only the agent API answers in JSON; a wrong path is still aiohttp's own 404."""
+    _, client = api
+
+    response = await client.get("/agent/v1/nothing", headers=AUTH)
+
+    assert response.status == 404
