@@ -34,11 +34,27 @@ router = Router()
 MAX_SOURCES_IN_REPLY = 3
 _MARKDOWN_SPECIAL = re.compile(r"([_*\[`])")
 _INLINE_LINK = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
+# An underscore between letters or digits belongs to a name, /set_captcha or file_2; legacy Markdown
+# reads every pair of them as italics.
+_INSIDE_WORD = re.compile(r"(?<=\w)_(?=\w)")
+# A code span and an inline link go to Telegram whole: a backslash inside them could show up as is.
+_LITERAL = re.compile(r"(`+[^`]*`+|\[[^\]]*\]\([^)\s]+\))")
 
 
 def _escape_markdown(value: str) -> str:
     """Escape the characters that break the legacy Markdown in a plain text line."""
     return _MARKDOWN_SPECIAL.sub(r"\\\1", value)
+
+
+def _protect_underscores(text: str) -> str:
+    """Escape the underscores inside the words of a Markdown answer; the italics of the model stay.
+
+    Code spans and inline links are left as they are.
+    """
+    parts = _LITERAL.split(text)
+    for index in range(0, len(parts), 2):
+        parts[index] = _INSIDE_WORD.sub(r"\\_", parts[index])
+    return "".join(parts)
 
 
 def _reply_text(answer: str, markdown: bool) -> str:
@@ -49,6 +65,8 @@ def _reply_text(answer: str, markdown: bool) -> str:
     """
     sources = getattr(answer, "sources", None) or []
     text = _INLINE_LINK.sub(r"\1", str(answer)) if sources else str(answer)
+    if markdown:
+        text = _protect_underscores(text)
     if not sources:
         return text
     escape = _escape_markdown if markdown else lambda value: value

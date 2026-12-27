@@ -1004,6 +1004,115 @@ def test_reply_text_lists_at_most_three_sources():
     )
 
 
+def test_reply_text_keeps_the_underscores_inside_words_in_markdown():
+    """Legacy Markdown reads a pair of underscores as italics: a command loses them or turns the text italic."""
+    from routers.talk_handlers import _reply_text
+
+    names = "/set_captcha, /set_moderate, /set_first_vote, /delete_income, /set_entry_channel, /notify_message"
+    # An even count would pair up into italics, an odd one is what Telegram rejects
+    assert _reply_text(names, markdown=True) == names.replace("_", r"\_")
+    assert _reply_text("Капча: /set_captcha, файл report_2", markdown=True) == (r"Капча: /set\_captcha, файл report\_2")
+    # The fallback paths carry the text as it is
+    assert _reply_text(names, markdown=False) == names
+
+
+def test_reply_text_keeps_the_markdown_of_the_model():
+    from routers.talk_handlers import _reply_text
+
+    markdown = "Очень _важно_: см. [some_page](https://a.test/some_page) или `/set_captcha`"
+    # Italics, links and code go to Telegram as they are; only the name outside them is protected
+    assert _reply_text(f"Команда /set_captcha. {markdown}", markdown=True) == f"Команда /set\\_captcha. {markdown}"
+
+
+@pytest.mark.asyncio
+async def test_skynet_answer_keeps_the_underscores_of_a_command(mock_telegram, router_app_context):
+    """The Markdown answer of the dialogue keeps `_` inside a command name; the marker closes the text."""
+    dp = router_app_context.dispatcher
+    dp.message.middleware(RouterTestMiddleware(router_app_context))
+    dp.include_router(talk_router)
+
+    router_app_context.ai_service.talk.return_value = "Капча: /set_captcha, модерация: /set_moderate"
+
+    update = types.Update(
+        update_id=38,
+        message=types.Message(
+            message_id=1900,
+            date=datetime.datetime.now(),
+            chat=types.Chat(id=456, type="supergroup", title="Group"),
+            from_user=types.User(id=123, is_bot=False, first_name="User", username="user"),
+            text="SKYNET как включить капчу",
+        ),
+    )
+
+    await dp.feed_update(bot=router_app_context.bot, update=update)
+
+    sent = [r["data"] for r in mock_telegram.get_requests() if r["method"] == "sendMessage"]
+    assert len(sent) == 1
+    assert sent[0]["parse_mode"] == "Markdown"
+    assert sent[0]["text"] == "Капча: /set\\_captcha, модерация: /set\\_moderate" + MARKDOWN_MARKER
+
+
+@pytest.mark.asyncio
+async def test_reply_to_bot_keeps_the_underscores_of_a_command(mock_telegram, router_app_context):
+    """A reply to the bot's answer goes the same way: the command keeps its underscore in Markdown."""
+    dp = router_app_context.dispatcher
+    dp.message.middleware(RouterTestMiddleware(router_app_context))
+    dp.include_router(talk_router)
+
+    router_app_context.ai_service.talk.return_value = "Модерация: /set_moderate"
+
+    update = types.Update(
+        update_id=39,
+        message=types.Message(
+            message_id=1901,
+            date=datetime.datetime.now(),
+            chat=types.Chat(id=456, type="supergroup", title="Group"),
+            from_user=types.User(id=123, is_bot=False, first_name="User", username="user"),
+            text="а модерация?",
+            reply_to_message=_bot_message(router_app_context.bot.id),
+        ),
+    )
+
+    await dp.feed_update(bot=router_app_context.bot, update=update)
+
+    sent = [r["data"] for r in mock_telegram.get_requests() if r["method"] == "sendMessage"]
+    assert len(sent) == 1
+    assert sent[0]["parse_mode"] == "Markdown"
+    assert sent[0]["text"] == r"Модерация: /set\_moderate" + MARKDOWN_MARKER
+
+
+@pytest.mark.asyncio
+async def test_skynet_answer_keeps_the_underscores_when_markdown_is_rejected(mock_telegram, router_app_context):
+    """Telegram rejects the Markdown: the HTML fallback carries the command with a plain underscore."""
+    from other.bot_marker import marker_html
+    from other.constants import SKYNET_OWNER
+
+    dp = router_app_context.dispatcher
+    dp.message.middleware(RouterTestMiddleware(router_app_context))
+    dp.include_router(talk_router)
+
+    mock_telegram.fail_next_call("sendMessage", "Bad Request: can't parse entities: Character '_' is reserved")
+    router_app_context.ai_service.talk.return_value = "Капча: /set_captcha"
+
+    update = types.Update(
+        update_id=40,
+        message=types.Message(
+            message_id=1902,
+            date=datetime.datetime.now(),
+            chat=types.Chat(id=123, type="private"),
+            from_user=types.User(id=123, is_bot=False, first_name="User", username="user"),
+            text="SKYNET капча",
+        ),
+    )
+
+    await dp.feed_update(bot=router_app_context.bot, update=update)
+
+    sent = [r["data"] for r in mock_telegram.get_requests() if r["method"] == "sendMessage"]
+    assert len(sent) == 2
+    assert sent[1]["parse_mode"] == "HTML"
+    assert sent[1]["text"] == "Капча: /set_captcha" + marker_html(SKYNET_OWNER)
+
+
 @pytest.mark.asyncio
 async def test_skynet_cyrillic_prefix(mock_telegram, router_app_context):
     """Test handlers work with Cyrillic СКАЙНЕТ prefix."""
