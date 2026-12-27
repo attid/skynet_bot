@@ -203,3 +203,16 @@ def test_caption_html_keeps_markup_or_escapes_and_ends_with_the_marker():
     assert html_caption == f'<b>Отчёт</b> готов<a href="https://skynet.eurmtl.me/a/vasya">{MARKER_CHAR}</a>'
     plain_caption = caption_html("a < b\nи & c", None, "skynet")
     assert plain_caption == f'a &lt; b\nи &amp; c<a href="https://skynet.eurmtl.me/a/skynet">{MARKER_CHAR}</a>'
+
+
+def test_signature_line_and_caption_with_it():
+    from other.bot_marker import caption_html, signature_html, signature_text
+
+    assert signature_html("Вася", rich=True) == "<b>Вася:</b><br>"
+    assert signature_html("Вася", rich=False) == "<b>Вася:</b>\n"
+    assert signature_html("<b>&", rich=False) == "<b>&lt;b&gt;&amp;:</b>\n"  # the name is escaped
+    assert signature_text("Вася") == "Вася:\n"
+    assert caption_html("Отчёт", None, "vasya", signature_html("Вася", rich=False)) == (
+        f"<b>Вася:</b>\nОтчёт{marker_html('vasya')}"
+    )
+    assert caption_html("<b>Да</b>", "html", "vasya") == f"<b>Да</b>{marker_html('vasya')}"  # no signature: as before

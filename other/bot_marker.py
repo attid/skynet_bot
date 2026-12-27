@@ -46,13 +46,29 @@ def marker_markdown(owner: str) -> str:
 CAPTION_LIMIT = 1024
 
 
-def caption_html(caption: str, parse_mode: str | None, owner: str) -> str:
+def signature_html(name: str, *, rich: bool) -> str:
+    """The first line of an agent's message: its name in bold, so a reader tells it from Skynet.
+
+    The bot is one for everybody; the line says who answered. A rich message breaks
+    the line with ``<br>``, the caption of a file with a newline.
+    """
+    return f"<b>{html.escape(name)}:</b>" + ("<br>" if rich else "\n")
+
+
+def signature_text(name: str) -> str:
+    """The same line as a reader sees it: its length is what a caption has to spare."""
+    return f"{name}:\n"
+
+
+def caption_html(caption: str, parse_mode: str | None, owner: str, signature: str | None = None) -> str:
     """The caption as it is sent: always HTML, so that the marker can follow the text.
 
     ``parse_mode`` ``"html"`` keeps the markup of the caption as is; anything else is
-    escaped. Line breaks stay what they are: a caption has no ``<br>``.
+    escaped. Line breaks stay what they are: a caption has no ``<br>``. The signature
+    line, when given, goes first.
     """
-    return (caption if parse_mode == "html" else html.escape(caption)) + marker_html(owner)
+    body = caption if parse_mode == "html" else html.escape(caption)
+    return (signature or "") + body + marker_html(owner)
 
 
 def strip_marker(text: str | None) -> str | None:

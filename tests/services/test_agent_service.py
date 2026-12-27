@@ -244,7 +244,7 @@ async def test_publish_sends_one_rich_message_with_the_marker(api, mock_telegram
     assert await response.json() == {"ok": True, "message_id": 1001, "chat_id": 456}
     sent = _rich_requests(mock_telegram)
     assert len(sent) == 1
-    assert _html(sent[0]) == "Отчёт<br><b>готов</b>" + MARKER
+    assert _html(sent[0]) == "<b>Вася:</b><br>Отчёт<br><b>готов</b>" + MARKER  # the signature line goes first
     assert sent[0]["chat_id"] == "456"
     assert "message_thread_id" not in sent[0]
     assert "reply_parameters" not in sent[0]
@@ -271,7 +271,7 @@ async def test_publish_escapes_plain_text_and_keeps_line_breaks(api, mock_telegr
     )
 
     assert response.status == 200
-    assert _html(_rich_requests(mock_telegram)[0]) == "a &lt; b<br>и &amp; c" + MARKER
+    assert _html(_rich_requests(mock_telegram)[0]) == "<b>Вася:</b><br>a &lt; b<br>и &amp; c" + MARKER
 
 
 async def test_publish_accepts_text_up_to_the_limit(api, mock_telegram):
@@ -402,7 +402,7 @@ async def test_proactive_publication_needs_no_request_or_reply(api, mock_telegra
     sent = _rich_requests(mock_telegram)[0]
     assert sent["message_thread_id"] == "12"
     assert "reply_parameters" not in sent
-    assert _html(sent) == "Отчёт за неделю готов." + MARKER
+    assert _html(sent) == "<b>Вася:</b><br>Отчёт за неделю готов." + MARKER
 
 
 async def test_markup_error_falls_back_to_plain_text(api, mock_telegram):
@@ -416,8 +416,8 @@ async def test_markup_error_falls_back_to_plain_text(api, mock_telegram):
     assert response.status == 200
     sent = _rich_requests(mock_telegram)
     assert [_html(request) for request in sent] == [
-        "Итог: <custom>150</custom>" + MARKER,
-        "Итог: 150" + MARKER,
+        "<b>Вася:</b><br>Итог: <custom>150</custom>" + MARKER,
+        "<b>Вася:</b><br>Итог: 150" + MARKER,  # the signature survives the plain fallback
     ]
 
 
@@ -639,7 +639,7 @@ async def test_the_publication_is_archived_as_the_bot_published_it(api, mock_tel
     record = agent_archive.of(1001, 456)
     assert record is not None
     assert record.author_type == "bot" and record.chat_id == 456
-    assert record.text == "Проверил.\n30"  # what a reader sees, without the marker
+    assert record.text == "Вася:\nПроверил.\n30"  # what a reader sees, the signature included, without the marker
     assert record.reply_to_message_id == 101 and record.thread_id == 77
 
 
@@ -651,7 +651,7 @@ async def test_a_plain_publication_is_archived_verbatim(api, agent_archive):
     )
 
     assert response.status == 200
-    assert agent_archive.of(1001, 456).text == "a < b\nи & c"
+    assert agent_archive.of(1001, 456).text == "Вася:\na < b\nи & c"
 
 
 async def test_the_markup_fallback_is_archived_as_plain_text(api, mock_telegram, agent_archive):
@@ -663,7 +663,7 @@ async def test_the_markup_fallback_is_archived_as_plain_text(api, mock_telegram,
     )
 
     assert response.status == 200
-    assert agent_archive.of(1001, 456).text == "Итог: 150"
+    assert agent_archive.of(1001, 456).text == "Вася:\nИтог: 150"
 
 
 async def test_a_failing_archive_does_not_fail_the_publication(api, agent_archive):
@@ -799,11 +799,11 @@ async def test_a_file_is_published_as_a_document_and_archived_with_its_telegram_
     sent = _sends(mock_telegram, "sendDocument")
     assert len(sent) == 1
     assert sent[0]["chat_id"] == "456" and sent[0]["parse_mode"] == "HTML"
-    assert sent[0]["caption"] == "Отчёт за декабрь" + MARKER_HTML  # the caption carries the marker
+    assert sent[0]["caption"] == "<b>Вася:</b>\nОтчёт за декабрь" + MARKER_HTML  # signature, then the marker
     assert sent[0]["document"]["filename"] == "report.pdf" and sent[0]["document"]["size"] == len(PDF)
     assert mock_telegram.files_by_id["up1"]["content"] == PDF
     record = agent_archive.of(1001, 456)
-    assert record.author_type == "bot" and record.text == "Отчёт за декабрь"
+    assert record.author_type == "bot" and record.text == "Вася:\nОтчёт за декабрь"
     # Telegram answers with the file_id of the upload and the type of the part it received
     assert record.attachments[0] == {
         "type": "document",
@@ -828,10 +828,10 @@ async def test_a_photo_is_published_as_a_photo(api, mock_telegram, agent_archive
 
     assert response.status == 200
     assert len(_sends(mock_telegram, "sendPhoto")) == 1
-    assert _sends(mock_telegram, "sendPhoto")[0]["caption"] == f"<b>Фото</b>{MARKER_HTML}"
+    assert _sends(mock_telegram, "sendPhoto")[0]["caption"] == f"<b>Вася:</b>\n<b>Фото</b>{MARKER_HTML}"
     record = agent_archive.of(1001, 456)
     assert record.attachments[0]["type"] == "photo" and record.attachments[0]["file_id"] == "up1"
-    assert record.text == "Фото"
+    assert record.text == "Вася:\nФото"
 
 
 async def test_a_file_publication_answers_in_the_topic_of_the_task(api, mock_telegram, agent_archive):
@@ -896,7 +896,7 @@ async def test_a_file_publication_needs_the_token(api, mock_telegram):
         {"caption": None},
         {"message_id": None},
         {"parse_mode": "markdown"},
-        {"caption": "x" * 1024},
+        {"caption": "x" * 1018},  # 1024 minus the marker and the "Вася:" line
         {"caption": "<b>" + "x" * 1023 + "</b>"},  # 1023 visible characters leave no room for the marker
     ],
 )
@@ -912,10 +912,10 @@ async def test_a_file_publication_with_bad_metadata_is_refused(api, mock_telegra
     assert memory_redis.values == {}
 
 
-async def test_a_caption_of_1023_visible_characters_fits(api, mock_telegram):
+async def test_a_caption_that_leaves_room_for_the_signature_and_the_marker_fits(api, mock_telegram):
     _, client = api
 
-    response = await _post_file(client, _upload(caption="x" * 1023))
+    response = await _post_file(client, _upload(caption="x" * 1017))  # 1017 + "Вася:" + newline + marker = 1024
 
     assert response.status == 200
     assert len(_sends(mock_telegram, "sendDocument")) == 1
@@ -976,10 +976,10 @@ async def test_a_rejected_caption_markup_falls_back_to_plain_text(api, mock_tele
     assert response.status == 200
     captions = [request["caption"] for request in _sends(mock_telegram, "sendDocument")]
     assert captions == [
-        "Итог: <custom>150</custom>" + MARKER_HTML,
-        "Итог: 150" + MARKER_HTML,
+        "<b>Вася:</b>\nИтог: <custom>150</custom>" + MARKER_HTML,
+        "<b>Вася:</b>\nИтог: 150" + MARKER_HTML,
     ]
-    assert agent_archive.of(1001, 456).text == "Итог: 150"
+    assert agent_archive.of(1001, 456).text == "Вася:\nИтог: 150"
 
 
 async def test_a_failed_file_delivery_is_reported(api, mock_telegram):
@@ -1060,7 +1060,7 @@ async def test_a_file_published_the_way_harness_does_it_is_accepted(api, mock_te
 
     sent = _sends(mock_telegram, "sendDocument")[0]
     assert sent["document"]["filename"] == "test.csv" and sent["document"]["size"] == len(b"a,b\n1,2\n")
-    assert agent_archive.of(1001, 456).text == "Вот файл"
+    assert agent_archive.of(1001, 456).text == "Вася:\nВот файл"
 
 
 def _multipart(files):

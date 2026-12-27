@@ -23,7 +23,7 @@ from aiogram.types import BufferedInputFile, InputRichMessage, Message, ReplyPar
 from loguru import logger
 
 from other import constants
-from other.bot_marker import CAPTION_LIMIT, caption_html, marker_html
+from other.bot_marker import CAPTION_LIMIT, caption_html, marker_html, signature_html, signature_text
 from other.config_reader import config
 from other.constants import Agent
 from other.talk_context import TalkContext
@@ -454,7 +454,8 @@ class AgentService:
             sent = await self._publish(agent, chat_id, fields)
         except TelegramAPIError as exc:
             return self._delivery_failed(agent, fields["message_id"], exc)
-        visible = visible_text(fields["text"]) if fields["parse_mode"] == "html" else fields["text"]
+        visible = signature_text(agent.name)
+        visible += visible_text(fields["text"]) if fields["parse_mode"] == "html" else fields["text"]
         return await self._delivered(agent, chat_id, fields, sent, visible)
 
     async def _publish_upload(self, request: web.Request) -> web.Response:
@@ -490,7 +491,7 @@ class AgentService:
         if chat_id not in agent.chat_ids:
             return _error(403, "chat_forbidden")
         try:
-            fields = _validate_upload(body)
+            fields = _validate_upload(body, agent.name)
         except _Invalid as exc:
             return _error(400, "invalid_request", exc.details)
         content = upload.file.read()
@@ -504,7 +505,8 @@ class AgentService:
             sent = await self._publish_file(agent, chat_id, fields, file)
         except TelegramAPIError as exc:
             return self._delivery_failed(agent, fields["message_id"], exc)
-        visible = visible_text(fields["caption"]) if fields["parse_mode"] == "html" else fields["caption"]
+        visible = signature_text(agent.name)
+        visible += visible_text(fields["caption"]) if fields["parse_mode"] == "html" else fields["caption"]
         return await self._delivered(agent, chat_id, fields, sent, visible)
 
     async def _reserve(self, agent: Agent, message_id: str) -> bool:
@@ -546,7 +548,9 @@ class AgentService:
         """One rich message; when the markup is rejected, the same text as safe plain."""
         kwargs: dict[str, Any] = {
             "chat_id": chat_id,
-            "rich_message": InputRichMessage(html=_rich_html(fields["text"], fields["parse_mode"], agent.owner)),
+            "rich_message": InputRichMessage(
+                html=_rich_html(fields["text"], fields["parse_mode"], agent.owner, agent.name)
+            ),
             "message_thread_id": fields["thread_id"],
         }
         if fields["reply_to_message_id"] is not None:
@@ -559,7 +563,7 @@ class AgentService:
             reason = str(exc)
         logger.warning("agent markup rejected, sending plain text: agent={} error={}", agent.owner, reason)
         plain = html.escape(_TAG.sub("", fields["text"]))
-        kwargs["rich_message"] = InputRichMessage(html=_rich_html(plain, None, agent.owner))
+        kwargs["rich_message"] = InputRichMessage(html=_rich_html(plain, None, agent.owner, agent.name))
         return await self.bot.send_rich_message(**kwargs)
 
     async def _publish_file(self, agent: Agent, chat_id: int, fields: dict[str, Any], file: _Upload) -> Message:
@@ -573,7 +577,12 @@ class AgentService:
             return await self._send_file(
                 is_photo,
                 target,
-                caption_html(fields["caption"], fields["parse_mode"], agent.owner),
+                caption_html(
+                    fields["caption"],
+                    fields["parse_mode"],
+                    agent.owner,
+                    signature_html(agent.name, rich=False),
+                ),
                 BufferedInputFile(file.content, filename=name),
             )
         except TelegramBadRequest as exc:
@@ -581,7 +590,12 @@ class AgentService:
                 raise
             reason = str(exc)
         logger.warning("agent caption markup rejected, sending plain text: agent={} error={}", agent.owner, reason)
-        plain = caption_html(html.escape(visible_text(fields["caption"])), None, agent.owner)
+        plain = caption_html(
+            html.escape(visible_text(fields["caption"])),
+            None,
+            agent.owner,
+            signature_html(agent.name, rich=False),
+        )
         return await self._send_file(is_photo, target, plain, BufferedInputFile(file.content, filename=name))
 
     async def _send_file(self, is_photo: bool, target: _Target, caption: str, upload: BufferedInputFile) -> Message:
@@ -607,8 +621,12 @@ class AgentService:
         )
 
 
-def _validate_upload(body: dict[str, Any]) -> dict[str, Any]:
-    """The metadata of a file publication with their types and the caption length checked."""
+def _validate_upload(body: dict[str, Any], agent_name: str) -> dict[str, Any]:
+    """The metadata of a file publication with their types and the caption length checked.
+
+    The caption of Telegram holds 1024 visible characters; the signature line with
+    the agent's name and the marker are added by Skynet and have to fit as well.
+    """
     kind = body.get("kind")
     if kind not in FILE_KINDS:
         raise _Invalid("kind must be document or photo")
@@ -618,10 +636,10 @@ def _validate_upload(body: dict[str, Any]) -> dict[str, Any]:
     parse_mode = body.get("parse_mode")
     if parse_mode not in (None, "html"):
         raise _Invalid("parse_mode must be null or html")
-    # The caption must leave one character of the Telegram limit to the marker.
     shown = visible_text(caption) if parse_mode == "html" else caption
-    if len(shown) >= CAPTION_LIMIT:
-        raise _Invalid(f"caption leaves no room for the marker: {len(shown)} visible characters")
+    room = CAPTION_LIMIT - len(signature_text(agent_name)) - 1  # the marker is one character
+    if len(shown) > room:
+        raise _Invalid(f"caption leaves no room for the signature and the marker: {len(shown)} of at most {room}")
     return {
         "message_id": _required_id(body.get("message_id"), "message_id"),
         "request_id": _optional_id(body.get("request_id"), "request_id"),
@@ -651,10 +669,10 @@ def _validate_publication(body: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _rich_html(text: str, parse_mode: str | None, owner: str) -> str:
-    """The text as the HTML of a rich message: line breaks made explicit, the marker appended."""
+def _rich_html(text: str, parse_mode: str | None, owner: str, agent_name: str) -> str:
+    """The text as the HTML of a rich message: the signature line, line breaks made explicit, the marker."""
     # Imported here: other.aiogram_tools pulls the LLM and Redis integrations.
     from other.aiogram_tools import html_for_rich_message
 
     html_text = text if parse_mode == "html" else html.escape(text)
-    return html_for_rich_message(html_text) + marker_html(owner)
+    return signature_html(agent_name, rich=True) + html_for_rich_message(html_text) + marker_html(owner)
