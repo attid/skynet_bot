@@ -128,10 +128,12 @@ AGENTS: tuple[Agent, ...] = (
             MTLChats.MTLASec,
             MTLChats.TestGroup,
         ),
-        url="http://harness:8000",
+        url="http://skynet_agents:8090",
     ),
-    Agent(name="Вася", owner="vasya", chat_ids=(MTLChats.TestGroup,), url="http://harness:8000"),
-    Agent(name="Лета", owner="leta", chat_ids=(MTLChats.USDMMGroup, MTLChats.TestGroup), url="http://harness:8000"),
+    Agent(name="Вася", owner="vasya", chat_ids=(MTLChats.TestGroup,), url="http://skynet_agents:8090"),
+    Agent(
+        name="Лета", owner="leta", chat_ids=(MTLChats.USDMMGroup, MTLChats.TestGroup), url="http://skynet_agents:8090"
+    ),
 )
 
 
