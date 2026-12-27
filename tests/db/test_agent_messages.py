@@ -303,3 +303,22 @@ async def test_a_file_is_found_in_its_chat_only(repo):
     assert await repo.async_find_file(CHAT, "other") is None
     assert await repo.async_find_file(-1001111222233, "BQACAg_x") is None
     assert await repo.async_find_file(CHAT, "never-seen") is None
+
+
+async def test_a_file_is_found_by_its_unique_id_whatever_its_id(repo):
+    # A reply brought the same file under another file_id; the unique id stayed
+    again = dict(DOCUMENT, file_id="BQACAg_again")
+    foreign = dict(DOCUMENT, file_unique_id="AgAD_other")
+    await _store(
+        repo,
+        _record(5, minutes=5, attachments=[again]),
+        _record(1, attachments=[DOCUMENT]),
+        _record(9, chat_id=-1001111222233, attachments=[foreign]),
+    )
+
+    earliest = await repo.async_find_file_by_unique_id(CHAT, "AgAD_x")
+    assert earliest.message_id == 1
+    assert await repo.async_find_file_by_unique_id(-1001111222233, "AgAD_x") is None
+    assert await repo.async_find_file_by_unique_id(CHAT, "never-seen") is None
+    # The other id is still no id for the exact search
+    assert (await repo.async_find_file(CHAT, "BQACAg_again")).message_id == 5

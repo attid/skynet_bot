@@ -2,9 +2,9 @@
 
 Contract: ``docs/contracts/skynet-agent-api.md`` (stage 3). Bytes never travel in
 JSON and are never kept: a file is streamed through Skynet and cut at the size
-limit. What gives a file to a chat is the archive: the pair ``(chat_id, file_id)``
-must be there before Telegram is asked for anything, so a file of another chat and
-an unknown file are refused the same way.
+limit. What gives a file to a chat is the archive: the ``(chat_id, file_id)`` pair,
+or the ``file_unique_id`` of the file once Telegram names it for an id the archive
+does not know, so a file of another chat and an unknown file are refused the same way.
 """
 
 import asyncio
@@ -16,7 +16,7 @@ import aiofiles
 import aiohttp
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
-from aiogram.types import Message
+from aiogram.types import File, Message
 from loguru import logger
 
 from services.agent_history_service import WRITE_TIMEOUT_SECONDS, attachments_of, record_of
@@ -67,6 +67,13 @@ def _too_large(size: int | None) -> bool:
     return size is not None and size > FILE_LIMIT_BYTES
 
 
+def _carried(carrier: Any, field: str, value: str) -> dict[str, Any] | None:
+    """The attachment of the archived message where ``field`` is ``value``; ``None`` without one."""
+    if carrier is None:
+        return None
+    return next((item for item in carrier.attachments if item.get(field) == value), None)
+
+
 class AgentFileService:
     """The archive side of the files: what may be fetched, and what has to be registered first."""
 
@@ -110,21 +117,32 @@ class AgentFileService:
     async def open_file(self, chat_id: int, file_id: str) -> AgentFile:
         """The bytes of a file of the chat, streamed through and cut at the limit.
 
-        Telegram is not asked for anything before the archive vouches for the file.
+        The archive gives the file to the chat. Its ``file_id`` is tried first; an id
+        the archive does not know is served only when Telegram says it is a file the
+        chat had (the same ``file_unique_id``): a reply or an edit brings a photo
+        under another id. Anything else is refused, and an id Telegram does not know
+        is refused the same way.
         """
-        carrier = await self.repository.find_file(chat_id, file_id)
-        if carrier is None:
-            raise FILE_FORBIDDEN
-        attachment = next((item for item in carrier.attachments if item.get("file_id") == file_id), None)
+        attachment = _carried(await self.repository.find_file(chat_id, file_id), "file_id", file_id)
+        file: File | None = None
         if attachment is None:
-            raise FILE_FORBIDDEN
-        if _too_large(attachment.get("size")):
+            try:
+                file = await self.bot.get_file(file_id)
+            except TelegramAPIError as exc:
+                logger.info("agent file is unknown to Telegram: chat={} error={}", chat_id, type(exc).__name__)
+                raise FILE_FORBIDDEN from exc
+            carrier = await self.repository.find_file_by_unique_id(chat_id, file.file_unique_id)
+            attachment = _carried(carrier, "file_unique_id", file.file_unique_id)
+            if attachment is None:
+                raise FILE_FORBIDDEN
+        elif _too_large(attachment.get("size")):
             raise FILE_TOO_LARGE
-        try:
-            file = await self.bot.get_file(file_id)
-        except TelegramAPIError as exc:
-            logger.warning("agent file is unavailable in Telegram: chat={} error={}", chat_id, type(exc).__name__)
-            raise FILE_UNAVAILABLE from exc
+        if file is None:
+            try:
+                file = await self.bot.get_file(file_id)
+            except TelegramAPIError as exc:
+                logger.warning("agent file is unavailable in Telegram: chat={} error={}", chat_id, type(exc).__name__)
+                raise FILE_UNAVAILABLE from exc
         if _too_large(file.file_size):
             raise FILE_TOO_LARGE
         if not file.file_path:

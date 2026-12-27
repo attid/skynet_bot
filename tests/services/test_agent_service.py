@@ -750,18 +750,35 @@ async def test_a_file_is_given_out_only_to_its_own_chat(api, mock_telegram, agen
     assert (await client.get(url, params={"agent": "vasya", "chat_id": "999"}, headers=AUTH)).status == 403
     assert mock_telegram.get_requests() == []
 
-    # A file of another chat and an unknown file are refused the same way, before Telegram is asked
+    # A file of another chat and an unknown file are refused the same way: Telegram is asked
+    # what the id is, and nothing is downloaded
     other = await client.get(FILES.format(file_id="other"), params={"agent": "petr", "chat_id": "999"}, headers=AUTH)
     assert other.status == 403 and await other.json() == {"ok": False, "error": "file_forbidden"}
     unknown = await client.get(FILES.format(file_id="never-seen"), params=mine, headers=AUTH)
     assert unknown.status == 403 and await unknown.json() == {"ok": False, "error": "file_forbidden"}
-    assert mock_telegram.get_requests() == []
+    assert [r["method"] for r in mock_telegram.get_requests()] == ["getFile", "getFile"]
 
     response = await client.get(url, params=mine, headers=AUTH)
 
     assert response.status == 200
     assert await response.read() == PDF
     assert response.content_type == "application/pdf"
+    assert [r["method"] for r in mock_telegram.get_requests()] == ["getFile", "getFile", "getFile"]
+
+
+async def test_a_file_the_reply_brought_under_another_id_is_given_out(api, mock_telegram, agent_archive):
+    """A reply carries the photo under a new file_id: the archive knows the file by its unique id."""
+    _, client = api
+    mock_telegram.add_file("AgAC_fresh", PDF, file_unique_id="u-AgAC_old")
+    _seed(agent_archive, _carrier(4285, "AgAC_old", size=len(PDF), mime_type=None))
+
+    response = await client.get(
+        FILES.format(file_id="AgAC_fresh"), params={"agent": "vasya", "chat_id": "456"}, headers=AUTH
+    )
+
+    assert response.status == 200
+    assert await response.read() == PDF
+    assert response.content_type == "application/octet-stream"
     assert [r["method"] for r in mock_telegram.get_requests()] == ["getFile"]
 
 

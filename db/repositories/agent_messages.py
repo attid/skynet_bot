@@ -124,15 +124,29 @@ class AgentMessagesRepository(BaseRepository):
         This is what gives the file to the chat and to no other: ``None`` means the
         chat never had such a file, whatever the caller knows about it.
         """
+        return await self._find_by_attachment(chat_id, "file_id", file_id)
+
+    async def async_find_file_by_unique_id(self, chat_id: int, file_unique_id: str) -> AgentMessageRecord | None:
+        """The earliest archived message of the chat that carries the file, by its ``file_unique_id``.
+
+        One file reaches the bot under several ids: a reply or an edit brings a photo
+        with another ``file_id``, and the sizes of a photo differ in it as well. The
+        unique id is the same for all of them, so it is what tells the same file from
+        another one.
+        """
+        return await self._find_by_attachment(chat_id, "file_unique_id", file_unique_id)
+
+    async def _find_by_attachment(self, chat_id: int, field: str, value: str) -> AgentMessageRecord | None:
+        """The earliest archived message of the chat with an attachment where ``field`` is ``value``."""
         statement = select(AgentMessage).where(AgentMessage.chat_id == chat_id)
         if self._dialect == "postgresql":
-            contained = cast(literal(json.dumps([{"file_id": file_id}])), JSONB)
+            contained = cast(literal(json.dumps([{field: value}])), JSONB)
             statement = statement.where(AgentMessage.attachments.op("@>")(contained))
         else:
             element = func.json_each(AgentMessage.attachments).table_valued("value")
-            has_id = func.json_extract(element.c.value, "$.file_id") == file_id
+            has_it = func.json_extract(element.c.value, f"$.{field}") == value
             statement = statement.where(
-                exists(select(literal(1)).select_from(element).where(has_id)).correlate(AgentMessage)
+                exists(select(literal(1)).select_from(element).where(has_it)).correlate(AgentMessage)
             )
         statement = statement.order_by(AgentMessage.date.asc(), AgentMessage.message_id.asc()).limit(1)
         row = (await self.session.execute(statement)).scalars().first()

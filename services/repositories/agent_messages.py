@@ -28,6 +28,13 @@ class AgentMessagesRepositoryAdapter:
         async with self._async_session_pool() as session:
             return await AgentMessagesRepository(session).async_find_file(chat_id, file_id)
 
+    async def find_file_by_unique_id(self, chat_id, file_unique_id):
+        """The earliest archived message of the chat that carries the file by its unique id, or ``None``."""
+        from db.repositories import AgentMessagesRepository
+
+        async with self._async_session_pool() as session:
+            return await AgentMessagesRepository(session).async_find_file_by_unique_id(chat_id, file_unique_id)
+
     async def list_messages(self, chat_id, query):
         """Read one page of the chat's history; nothing is written."""
         from db.repositories import AgentMessagesRepository

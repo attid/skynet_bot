@@ -191,7 +191,8 @@ async def test_a_failing_registration_never_stops_the_task(archive, service):
 # === Giving a file out ===
 
 
-async def test_a_file_the_chat_never_had_is_refused_before_telegram_is_asked(mock_telegram, archive, service):
+async def test_a_file_the_chat_never_had_is_refused_once_telegram_names_it(mock_telegram, archive, service):
+    """A file of another chat and an unknown one are refused alike: Telegram names the id, nothing more."""
     archive.records[(CHAT, 1)] = _carrier(1, "mine", chat_id=-1001111222233)
 
     with pytest.raises(type(FILE_FORBIDDEN)):
@@ -199,7 +200,35 @@ async def test_a_file_the_chat_never_had_is_refused_before_telegram_is_asked(moc
     with pytest.raises(type(FILE_FORBIDDEN)):
         await service.open_file(CHAT, "never-seen")
 
-    assert mock_telegram.get_requests() == []
+    assert [r["method"] for r in mock_telegram.get_requests()] == ["getFile", "getFile"]
+    assert archive.calls == [
+        ("find_file", CHAT, 0),
+        ("find_file_by_unique_id", CHAT, 0),
+        ("find_file", CHAT, 0),
+        ("find_file_by_unique_id", CHAT, 0),
+    ]
+
+
+async def test_another_id_of_an_archived_file_is_given_out_by_its_unique_id(mock_telegram, archive, service):
+    """A reply brought the photo again under another id: Telegram names it, the archive vouches for it."""
+    photo = {"type": "photo", "file_id": "AgAC_old", "file_unique_id": "AgAD_same", "name": None, "mime_type": None}
+    archive.records[(CHAT, 4285)] = _carrier(4285, "AgAC_old", attachments=[photo])
+    mock_telegram.add_file("AgAC_fresh", b"jpg", file_path="photos/file_3.jpg", file_unique_id="AgAD_same")
+
+    handed = await service.open_file(CHAT, "AgAC_fresh")
+
+    assert handed.content == b"jpg" and handed.mime_type is None and handed.name is None
+    assert archive.calls == [("find_file", CHAT, 0), ("find_file_by_unique_id", CHAT, 0)]
+    assert [r["data"] for r in mock_telegram.get_requests()] == [{"file_id": "AgAC_fresh"}]
+
+
+async def test_an_id_telegram_does_not_know_is_refused_not_reported_unavailable(mock_telegram, archive, service):
+    mock_telegram.fail_next_call("getFile", "Bad Request: wrong file identifier")
+
+    with pytest.raises(type(FILE_FORBIDDEN)):
+        await service.open_file(CHAT, "expired")
+
+    assert archive.calls == [("find_file", CHAT, 0)]
 
 
 async def test_a_file_over_the_limit_is_refused_by_its_declared_size(mock_telegram, archive, service):

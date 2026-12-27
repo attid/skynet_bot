@@ -225,10 +225,15 @@ async def mock_telegram(telegram_server_config):
         def get_requests(self):
             return self.received_requests
 
-        def add_file(self, file_id, content, file_path=None):
+        def add_file(self, file_id, content, file_path=None, file_unique_id=None):
+            """Keep a file like Telegram does; ``file_unique_id`` is what getFile answers, the id by default."""
             if file_path is None:
                 file_path = f"files/{file_id}.bin"
-            self.files_by_id[file_id] = {"file_path": file_path, "content": content}
+            self.files_by_id[file_id] = {
+                "file_path": file_path,
+                "content": content,
+                "file_unique_id": file_unique_id or file_id,
+            }
             self.files_by_path[file_path] = content
 
     state = TelegramMockState()
@@ -431,7 +436,7 @@ async def mock_telegram(telegram_server_config):
                         "ok": True,
                         "result": {
                             "file_id": file_id,
-                            "file_unique_id": str(file_id),
+                            "file_unique_id": state.files_by_id[file_id]["file_unique_id"],
                             "file_path": state.files_by_id[file_id]["file_path"],
                             "file_size": len(state.files_by_id[file_id]["content"]),
                         },
@@ -767,11 +772,18 @@ class MemoryAgentMessagesRepository:
 
     async def find_file(self, chat_id, file_id):
         self.calls.append(("find_file", chat_id, 0))
+        return self._earliest_with(chat_id, "file_id", file_id)
+
+    async def find_file_by_unique_id(self, chat_id, file_unique_id):
+        self.calls.append(("find_file_by_unique_id", chat_id, 0))
+        return self._earliest_with(chat_id, "file_unique_id", file_unique_id)
+
+    def _earliest_with(self, chat_id, field, value):
         carriers = sorted(
             (
                 record
                 for record in self.records.values()
-                if record.chat_id == chat_id and any(a["file_id"] == file_id for a in record.attachments)
+                if record.chat_id == chat_id and any(a.get(field) == value for a in record.attachments)
             ),
             key=lambda record: (record.date, record.message_id),
         )
