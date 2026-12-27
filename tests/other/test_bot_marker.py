@@ -193,3 +193,13 @@ async def test_not_addressed_to_filter():
     assert await flt(message("Вася, проверь"))
     assert await flt(message("проверь"))
     assert await flt(message(None))
+
+
+def test_caption_html_keeps_markup_or_escapes_and_ends_with_the_marker():
+    from other.bot_marker import CAPTION_LIMIT, caption_html
+
+    assert CAPTION_LIMIT == 1024
+    html_caption = caption_html("<b>Отчёт</b> готов", "html", "vasya")
+    assert html_caption == f'<b>Отчёт</b> готов<a href="https://skynet.eurmtl.me/a/vasya">{MARKER_CHAR}</a>'
+    plain_caption = caption_html("a < b\nи & c", None, "skynet")
+    assert plain_caption == f'a &lt; b\nи &amp; c<a href="https://skynet.eurmtl.me/a/skynet">{MARKER_CHAR}</a>'

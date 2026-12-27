@@ -224,6 +224,14 @@ class IAgentMessagesRepository(Protocol):
         """Store a message, or its newer version when the message is already there."""
         ...
 
+    async def insert_if_absent(self, record: Any) -> bool:
+        """Store a message only when it is not archived yet; True when it was stored."""
+        ...
+
+    async def find_file(self, chat_id: int, file_id: str) -> Any:
+        """The earliest archived message of the chat that carries the file, or ``None``."""
+        ...
+
     async def list_messages(self, chat_id: int, query: Any) -> List[Any]:
         """Read one page of the chat's history, oldest first."""
         ...

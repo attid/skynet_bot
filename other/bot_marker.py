@@ -10,6 +10,7 @@ LLM/Redis integration. The marker only tells who spoke: it grants no rights, the
 author of the replied message is checked separately (``ReplyToBot``).
 """
 
+import html
 import re
 from collections.abc import Sequence
 from typing import Any
@@ -39,6 +40,19 @@ def marker_html(owner: str) -> str:
 def marker_markdown(owner: str) -> str:
     """The marker as legacy Markdown, to append to a Markdown message."""
     return f"[{MARKER_CHAR}]({marker_url(owner)})"
+
+
+#: Caption limit of Telegram, in characters after parsing. The marker takes one of them.
+CAPTION_LIMIT = 1024
+
+
+def caption_html(caption: str, parse_mode: str | None, owner: str) -> str:
+    """The caption as it is sent: always HTML, so that the marker can follow the text.
+
+    ``parse_mode`` ``"html"`` keeps the markup of the caption as is; anything else is
+    escaped. Line breaks stay what they are: a caption has no ``<br>``.
+    """
+    return (caption if parse_mode == "html" else html.escape(caption)) + marker_html(owner)
 
 
 def strip_marker(text: str | None) -> str | None:

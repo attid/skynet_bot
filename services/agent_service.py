@@ -1,4 +1,4 @@
-"""External agents (Harness): handing over tasks and publishing their texts.
+"""External agents (Harness): handing over tasks and publishing their texts and files.
 
 Contract: ``docs/contracts/skynet-agent-api.md``. Skynet is a thin client here. It hands
 a task to Harness and waits only for the acceptance; the result arrives later as a
@@ -9,25 +9,29 @@ deduplicated by ``(agent, message_id)`` in Redis for a day.
 
 import asyncio
 import html
+import json
 import re
 import uuid
+from dataclasses import dataclass
 from typing import Any
 
 import aiohttp
 from aiohttp import web
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
-from aiogram.types import InputRichMessage, Message, ReplyParameters
+from aiogram.types import BufferedInputFile, InputRichMessage, Message, ReplyParameters
 from loguru import logger
 
 from other import constants
-from other.bot_marker import marker_html
+from other.bot_marker import CAPTION_LIMIT, caption_html, marker_html
 from other.config_reader import config
 from other.constants import Agent
 from other.talk_context import TalkContext
+from services.agent_file_service import FILE_LIMIT_BYTES, AgentFileError, AgentFileService, file_name_of
 from services.agent_history_service import (
     AgentHistoryService,
     HistoryQueryError,
+    attachments_of,
     parse_history_filter,
     parse_page_size,
     to_api,
@@ -43,6 +47,13 @@ TEXT_LIMIT = 16000
 PATH_PUBLISH = "/agent/v1/messages"
 PATH_CHATS = "/agent/v1/chats"
 PATH_HISTORY = "/agent/v1/history"
+PATH_FILES = "/agent/v1/files/{file_id}"
+#: How long the first element of an album keeps its task to itself.
+ALBUM_TTL_SECONDS = 600
+#: What a file may be sent as; anything that is not a photo goes as a document.
+FILE_KINDS = ("document", "photo")
+#: Room for the metadata part and the multipart framing around a maximal file.
+UPLOAD_OVERHEAD_BYTES = 64 * 1024
 
 _ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _INT = re.compile(r"-?\d+")
@@ -55,7 +66,27 @@ class _Invalid(Exception):
     """A publication field of the wrong type or value."""
 
 
+@dataclass(frozen=True)
+class _Upload:
+    """What came in the file part of a multipart publication."""
+
+    content: bytes
+    filename: str | None
+    content_type: str | None
+
+
+@dataclass(frozen=True)
+class _Target:
+    """Where a publication goes: the chat, the topic, the message it answers."""
+
+    chat_id: int
+    thread_id: int | None
+    reply_to_message_id: int | None
+
+
 def _error(status: int, code: str) -> web.Response:
+    if code == "duplicate":
+        return web.json_response({"ok": False, "duplicate": True}, status=status)
     return web.json_response({"ok": False, "error": code}, status=status)
 
 
@@ -114,12 +145,21 @@ def _is_markup_error(exc: TelegramBadRequest) -> bool:
 class AgentService:
     """Tasks to Harness and publications from Harness."""
 
-    def __init__(self, bot: Bot, redis: Any, db_service: Any, history: AgentHistoryService | None = None) -> None:
+    def __init__(
+        self,
+        bot: Bot,
+        redis: Any,
+        db_service: Any,
+        history: AgentHistoryService | None = None,
+        files: AgentFileService | None = None,
+    ) -> None:
         self.bot = bot
         self.redis = redis
         self.db_service = db_service
         #: The archive of the agent groups; its publications are kept there.
         self.history = history
+        #: The archive side of the files: what a task replies to, what may be fetched.
+        self.files = files
         #: Seconds to wait for Harness to accept a task; tests shorten it.
         self.accept_timeout = ACCEPT_TIMEOUT_SECONDS
         self._runner: web.AppRunner | None = None
@@ -134,7 +174,12 @@ class AgentService:
 
     @staticmethod
     def build_task(agent: Agent, message: Message, text: str, context: TalkContext | None) -> dict[str, Any]:
-        """The task body of the contract: who wrote what and where, plus the reply context."""
+        """The task body of the contract: who wrote what and where, plus the reply context.
+
+        The files of the message and the files of the replied message travel apart,
+        as metadata only: the bytes are fetched through the file endpoint.
+        """
+        reply = message.reply_to_message
         return {
             "request_id": uuid.uuid4().hex,
             "agent": agent.owner,
@@ -143,13 +188,47 @@ class AgentService:
             "reply_to_message_id": message.message_id,
             "author": _author(message),
             "text": text,
+            "media_group_id": message.media_group_id,
+            "attachments": attachments_of(message),
             "context": {
                 "quote": context.quote if context is not None else None,
                 "reply_message_id": context.reply_message_id if context is not None else None,
                 "reply_text": context.reply_text if context is not None else None,
                 "reply_author": context.reply_author if context is not None else None,
+                "media_group_id": reply.media_group_id if reply is not None else None,
+                "attachments": attachments_of(reply) if reply is not None else [],
             },
         }
+
+    async def admit_task(self, message: Message, agent: Agent) -> bool:
+        """What must hold before a task goes to Harness; ``False`` when there is no task.
+
+        An album is handed over once, by its first element addressed to the agent;
+        the other elements only reach the archive. A reply to a file that predates
+        the archive registers that file first, so that Harness can fetch it.
+        """
+        media_group_id = message.media_group_id
+        if media_group_id and not await self._reserve_album(message.chat.id, agent.owner, media_group_id):
+            logger.info(
+                "agent task skipped: another element of album {} already went to {}",
+                media_group_id,
+                agent.owner,
+            )
+            return False
+        if self.files is not None:
+            await self.files.register_replied(message)
+        return True
+
+    async def _reserve_album(self, chat_id: int, owner: str, media_group_id: str) -> bool:
+        try:
+            reserved = await self.redis.set(
+                f"agent_album:{chat_id}:{owner}:{media_group_id}", "1", nx=True, ex=ALBUM_TTL_SECONDS
+            )
+        except Exception as exc:
+            # Without the key nothing can tell the elements apart: the task goes out rather than get lost.
+            logger.warning("agent album key not reserved: chat={} error={}", chat_id, type(exc).__name__)
+            return True
+        return bool(reserved)
 
     async def send_task(self, agent: Agent, message: Message, text: str, context: TalkContext | None = None) -> bool:
         """Hand the task to Harness. ``True`` once it is accepted; the result comes later."""
@@ -189,12 +268,13 @@ class AgentService:
 
     def build_app(self) -> web.Application:
         """The aiohttp application of the agent API."""
-        app = web.Application()
+        app = web.Application(client_max_size=FILE_LIMIT_BYTES + UPLOAD_OVERHEAD_BYTES)
         app.add_routes(
             [
                 web.post(PATH_PUBLISH, self.handle_publish),
                 web.get(PATH_CHATS, self.handle_chats),
                 web.get(PATH_HISTORY, self.handle_history),
+                web.get(PATH_FILES, self.handle_file),
             ]
         )
         return app
@@ -274,14 +354,44 @@ class AgentService:
             }
         )
 
+    async def handle_file(self, request: web.Request) -> web.Response:
+        """``GET /agent/v1/files/{file_id}``: the bytes of a file of one of the agent's groups.
+
+        The rights are checked before anything is read or asked of Telegram: the
+        token, the agent, the chat, then the archive itself.
+        """
+        if not self._check_token(request):
+            return _error(401, "unauthorized")
+        agent = _find_agent(request.query.get("agent"))
+        if agent is None:
+            return _error(403, "agent_forbidden")
+        try:
+            chat_id = _query_int(request.query.get("chat_id"))
+        except _Invalid:
+            return _error(400, "invalid_request")
+        if chat_id not in agent.chat_ids:
+            return _error(403, "chat_forbidden")
+        if self.files is None:
+            return _error(500, "internal_error")
+        try:
+            file = await self.files.open_file(chat_id, request.match_info["file_id"])
+        except AgentFileError as exc:
+            return _error(exc.status, exc.code)
+        return web.Response(body=file.content, headers={"Content-Type": file.mime_type or "application/octet-stream"})
+
     async def handle_publish(self, request: web.Request) -> web.Response:
-        """``POST /agent/v1/messages``: publish a text of an agent in one of its groups.
+        """``POST /agent/v1/messages``: publish a text, or a file with a caption.
 
         The order is fixed by the contract: token, agent, chat, the other fields, and
         only then the delivery key is reserved and Telegram is called.
         """
         if not self._check_token(request):
             return _error(401, "unauthorized")
+        if request.content_type.startswith("multipart/"):
+            return await self._publish_upload(request)
+        return await self._publish_text(request)
+
+    async def _publish_text(self, request: web.Request) -> web.Response:
         try:
             body = await request.json()
         except (ValueError, UnicodeDecodeError):
@@ -303,21 +413,73 @@ class AgentService:
         if len(fields["text"]) > TEXT_LIMIT:
             return _error(400, "text_too_long")
 
-        key = f"agent_inbound:{agent.owner}:{fields['message_id']}"
-        reserved = await self.redis.set(key, "1", nx=True, ex=DEDUPE_TTL_SECONDS)
-        if not reserved:
-            return web.json_response({"ok": False, "duplicate": True})
-
+        if not await self._reserve(agent, fields["message_id"]):
+            return _error(200, "duplicate")
         try:
             sent = await self._publish(agent, chat_id, fields)
         except TelegramAPIError as exc:
-            logger.warning(
-                "agent publication failed: agent={} message_id={} error={}",
-                agent.owner,
-                fields["message_id"],
-                exc,
-            )
-            return _error(500, "delivery_failed")
+            return self._delivery_failed(agent, fields["message_id"], exc)
+        visible = visible_text(fields["text"]) if fields["parse_mode"] == "html" else fields["text"]
+        return await self._delivered(agent, chat_id, fields, sent, visible)
+
+    async def _publish_upload(self, request: web.Request) -> web.Response:
+        """A file with its caption: one multipart request, one file."""
+        try:
+            form = await request.post()
+        except web.HTTPRequestEntityTooLarge:
+            return _error(413, "file_too_large")
+        metadata = form.get("metadata")
+        upload: Any = form.get("file")  # a file field: aiohttp leaves this type unannotated
+        if not isinstance(metadata, str) or isinstance(upload, str) or upload is None:
+            return _error(400, "invalid_request")
+        try:
+            body = json.loads(metadata)
+        except ValueError:
+            return _error(400, "invalid_request")
+        if not isinstance(body, dict):
+            return _error(400, "invalid_request")
+        agent = _find_agent(body.get("agent"))
+        if agent is None:
+            return _error(403, "agent_forbidden")
+        chat_id = body.get("chat_id")
+        if not _is_int(chat_id):
+            return _error(400, "invalid_request")
+        if chat_id not in agent.chat_ids:
+            return _error(403, "chat_forbidden")
+        try:
+            fields = _validate_upload(body)
+        except _Invalid:
+            return _error(400, "invalid_request")
+        content = upload.file.read()
+        if len(content) > FILE_LIMIT_BYTES:
+            return _error(413, "file_too_large")
+        file = _Upload(content=content, filename=upload.filename, content_type=upload.content_type)
+
+        if not await self._reserve(agent, fields["message_id"]):
+            return _error(200, "duplicate")
+        try:
+            sent = await self._publish_file(agent, chat_id, fields, file)
+        except TelegramAPIError as exc:
+            return self._delivery_failed(agent, fields["message_id"], exc)
+        visible = visible_text(fields["caption"]) if fields["parse_mode"] == "html" else fields["caption"]
+        return await self._delivered(agent, chat_id, fields, sent, visible)
+
+    async def _reserve(self, agent: Agent, message_id: str) -> bool:
+        """Reserve the delivery key; a repeat inside a day is a duplicate, not a new send."""
+        reserved = await self.redis.set(
+            f"agent_inbound:{agent.owner}:{message_id}", "1", nx=True, ex=DEDUPE_TTL_SECONDS
+        )
+        return bool(reserved)
+
+    def _delivery_failed(self, agent: Agent, message_id: str, exc: Exception) -> web.Response:
+        logger.warning(
+            "agent publication failed: agent={} message_id={} error={}", agent.owner, message_id, type(exc).__name__
+        )
+        return _error(500, "delivery_failed")
+
+    async def _delivered(
+        self, agent: Agent, chat_id: int, fields: dict[str, Any], sent: Message, visible: str
+    ) -> web.Response:
         logger.info(
             "agent publication sent: agent={} message_id={} request_id={} chat={} telegram_message_id={}",
             agent.owner,
@@ -331,7 +493,7 @@ class AgentService:
             # the archive is only told about it and never fails the request.
             await self.history.archive_outgoing(
                 sent,
-                text=visible_text(fields["text"]) if fields["parse_mode"] == "html" else fields["text"],
+                text=visible,
                 reply_to_message_id=fields["reply_to_message_id"],
                 thread_id=fields["thread_id"] if fields["thread_id"] is not None else sent.message_thread_id,
             )
@@ -356,6 +518,79 @@ class AgentService:
         plain = html.escape(_TAG.sub("", fields["text"]))
         kwargs["rich_message"] = InputRichMessage(html=_rich_html(plain, None, agent.owner))
         return await self.bot.send_rich_message(**kwargs)
+
+    async def _publish_file(self, agent: Agent, chat_id: int, fields: dict[str, Any], file: _Upload) -> Message:
+        """One file with its caption, as a document or as a photo, never both ways at once."""
+        target = _Target(
+            chat_id=chat_id, thread_id=fields["thread_id"], reply_to_message_id=fields["reply_to_message_id"]
+        )
+        name = file_name_of(file.filename)
+        is_photo = fields["kind"] == "photo"
+        try:
+            return await self._send_file(
+                is_photo,
+                target,
+                caption_html(fields["caption"], fields["parse_mode"], agent.owner),
+                BufferedInputFile(file.content, filename=name),
+            )
+        except TelegramBadRequest as exc:
+            if fields["parse_mode"] != "html" or not _is_markup_error(exc):
+                raise
+            reason = str(exc)
+        logger.warning("agent caption markup rejected, sending plain text: agent={} error={}", agent.owner, reason)
+        plain = caption_html(html.escape(visible_text(fields["caption"])), None, agent.owner)
+        return await self._send_file(is_photo, target, plain, BufferedInputFile(file.content, filename=name))
+
+    async def _send_file(self, is_photo: bool, target: _Target, caption: str, upload: BufferedInputFile) -> Message:
+        reply = (
+            ReplyParameters(message_id=target.reply_to_message_id) if target.reply_to_message_id is not None else None
+        )
+        if is_photo:
+            return await self.bot.send_photo(
+                chat_id=target.chat_id,
+                photo=upload,
+                caption=caption,
+                parse_mode="HTML",
+                message_thread_id=target.thread_id,
+                reply_parameters=reply,
+            )
+        return await self.bot.send_document(
+            chat_id=target.chat_id,
+            document=upload,
+            caption=caption,
+            parse_mode="HTML",
+            message_thread_id=target.thread_id,
+            reply_parameters=reply,
+        )
+
+
+def _validate_upload(body: dict[str, Any]) -> dict[str, Any]:
+    """The metadata of a file publication with their types and the caption length checked."""
+    kind = body.get("kind")
+    if kind not in FILE_KINDS:
+        raise _Invalid
+    caption = body.get("caption")
+    if not isinstance(caption, str) or not caption.strip():
+        raise _Invalid
+    parse_mode = body.get("parse_mode")
+    if parse_mode not in (None, "html"):
+        raise _Invalid
+    # The caption must leave one character of the Telegram limit to the marker.
+    shown = visible_text(caption) if parse_mode == "html" else caption
+    if len(shown) >= CAPTION_LIMIT:
+        raise _Invalid
+    message_id = _optional_id(body.get("message_id"))
+    if message_id is None:
+        raise _Invalid
+    return {
+        "message_id": message_id,
+        "request_id": _optional_id(body.get("request_id")),
+        "thread_id": _optional_int(body.get("thread_id")),
+        "reply_to_message_id": _optional_int(body.get("reply_to_message_id")),
+        "kind": kind,
+        "caption": caption,
+        "parse_mode": parse_mode,
+    }
 
 
 def _validate_publication(body: dict[str, Any]) -> dict[str, Any]:

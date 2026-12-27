@@ -8,7 +8,6 @@ import os
 import socket
 import random
 import string
-from contextlib import suppress
 from aiohttp import web
 from aiogram import Dispatcher, Bot, types
 from aiogram.client.session.aiohttp import AiohttpSession
@@ -104,6 +103,57 @@ _MARKDOWN_LINK = re.compile(r"\[([^\]]*)\]\(([^)]*)\)")
 _MARKDOWN_MARK = re.compile(r"[*_`]")
 
 
+def _photo_result(state, data, uploads):
+    """A photo message as Telegram returns it; an uploaded photo gets a file_id of its own."""
+    if "photo" in uploads:
+        file_id = state.store_upload(uploads["photo"])
+        photo = [
+            {
+                "file_id": file_id,
+                "file_unique_id": f"u-{file_id}",
+                "width": 1,
+                "height": 1,
+                "file_size": data["photo"]["size"],
+            }
+        ]
+    else:
+        photo = [{"file_id": "photo_id", "file_unique_id": "photo_unique", "width": 1, "height": 1}]
+    return _message_result(state, data, photo=photo, caption=data.get("caption"))
+
+
+def _document_result(state, data, uploads):
+    """A document message as Telegram returns it; an uploaded file gets a file_id of its own."""
+    if "document" in uploads:
+        file_id = state.store_upload(uploads["document"])
+        uploaded = data["document"]
+        document = {
+            "file_id": file_id,
+            "file_unique_id": f"u-{file_id}",
+            "file_name": uploaded["filename"] or "file",
+            "mime_type": uploaded["content_type"] or "application/octet-stream",
+            "file_size": uploaded["size"],
+        }
+    else:
+        document = {
+            "file_id": "doc_id",
+            "file_unique_id": "doc_unique",
+            "file_name": "file.txt",
+            "mime_type": "text/plain",
+        }
+    return _message_result(state, data, document=document, caption=data.get("caption"))
+
+
+def _message_result(state, data, **payload):
+    """A message as Telegram returns it for a send; the id is sequential like the rich ones."""
+    return {
+        "message_id": state.next_message_id(),
+        "date": 1234567890,
+        "chat": {"id": data.get("chat_id", 0), "type": "private"},
+        "from": BOT_USER,
+        **payload,
+    }
+
+
 def _visible_text(text, parse_mode):
     """The text of a sent message as Telegram returns it: markup gone, what a reader sees."""
     if parse_mode == "Markdown":
@@ -150,6 +200,7 @@ async def mock_telegram(telegram_server_config):
             self.files_by_path = {}
             self.fail_next = {}  # method -> error description of the next call
             self._message_id = 1000
+            self._file_seq = 0
 
         def next_message_id(self):
             """Sequential id, so a test can refer to the message a rich call returned."""
@@ -159,6 +210,13 @@ async def mock_telegram(telegram_server_config):
         def fail_next_call(self, method, description):
             """Make the next call of the method fail like Telegram does."""
             self.fail_next[method] = description
+
+        def store_upload(self, content):
+            """Keep an uploaded file like Telegram does; returns the file_id it answers with."""
+            self._file_seq += 1
+            file_id = f"up{self._file_seq}"
+            self.add_file(file_id, content)
+            return file_id
 
         def add_response(self, method, response, status=200):
             self.custom_responses[method] = response
@@ -181,21 +239,36 @@ async def mock_telegram(telegram_server_config):
         token = request.match_info["token"]
         method = request.match_info["method"]
 
+        uploads: dict = {}
         if request.content_type == "application/json":
             try:
                 data = await request.json()
             except Exception:
                 data = {}
+        elif request.content_type.startswith("multipart/"):
+            # An upload: plain fields as given, file fields as a short description of them.
+            try:
+                form = await request.post()
+            except Exception:
+                form = {}
+            data = {}
+            file_parts = {}
+            for key, value in form.items():
+                if isinstance(value, str):
+                    data[key] = value
+                    continue
+                file_parts[key] = (value.filename, value.content_type, value.file.read())
+            # aiogram sends an upload as "attach://<part>" plus a file part of that name
+            for key, value in list(data.items()):
+                if isinstance(value, str) and value.startswith("attach://"):
+                    filename, content_type, content = file_parts.get(value.removeprefix("attach://"), (None, None, b""))
+                    uploads[key] = content
+                    data[key] = {"filename": filename, "content_type": content_type, "size": len(content)}
         else:
-            if request.content_type.startswith("multipart/"):
-                with suppress(Exception):
-                    await request.read()
+            try:
+                data = await request.post()
+            except Exception:
                 data = {}
-            else:
-                try:
-                    data = await request.post()
-                except Exception:
-                    data = {}
 
         data = dict(data)
         state.received_requests.append({"method": method, "token": token, "data": data})
@@ -276,38 +349,9 @@ async def mock_telegram(telegram_server_config):
                 }
             )
         elif method == "sendPhoto":
-            chat_id = data.get("chat_id", 0)
-            caption = data.get("caption")
-            return web.json_response(
-                {
-                    "ok": True,
-                    "result": {
-                        "message_id": random.randint(1, 1000),
-                        "date": 1234567890,
-                        "chat": {"id": chat_id, "type": "private"},
-                        "caption": caption,
-                        "photo": [{"file_id": "photo_id", "file_unique_id": "photo_unique", "width": 1, "height": 1}],
-                    },
-                }
-            )
+            return web.json_response({"ok": True, "result": _photo_result(state, data, uploads)})
         elif method == "sendDocument":
-            chat_id = data.get("chat_id", 0)
-            return web.json_response(
-                {
-                    "ok": True,
-                    "result": {
-                        "message_id": random.randint(1, 1000),
-                        "date": 1234567890,
-                        "chat": {"id": chat_id, "type": "private"},
-                        "document": {
-                            "file_id": "doc_id",
-                            "file_unique_id": "doc_unique",
-                            "file_name": "file.txt",
-                            "mime_type": "text/plain",
-                        },
-                    },
-                }
-            )
+            return web.json_response({"ok": True, "result": _document_result(state, data, uploads)})
         elif method == "copyMessage":
             return web.json_response({"ok": True, "result": {"message_id": random.randint(1, 1000)}})
         elif method == "sendPoll":
@@ -713,6 +757,26 @@ class MemoryAgentMessagesRepository:
         if stored is None or _version(record) >= _version(stored):
             self.records[key] = record
 
+    async def insert_if_absent(self, record):
+        self.calls.append(("insert_if_absent", record.chat_id, record.message_id))
+        key = (record.chat_id, record.message_id)
+        if key in self.records:
+            return False
+        self.records[key] = record
+        return True
+
+    async def find_file(self, chat_id, file_id):
+        self.calls.append(("find_file", chat_id, 0))
+        carriers = sorted(
+            (
+                record
+                for record in self.records.values()
+                if record.chat_id == chat_id and any(a["file_id"] == file_id for a in record.attachments)
+            ),
+            key=lambda record: (record.date, record.message_id),
+        )
+        return carriers[0] if carriers else None
+
     async def list_messages(self, chat_id, query):
         self.calls.append(("list", chat_id, 0))
         rows = [record for record in self.records.values() if record.chat_id == chat_id]
@@ -797,6 +861,7 @@ async def router_app_context(
     """
     from other import constants as constants_module
     from other.config_reader import config as app_config
+    from services.agent_file_service import AgentFileService
     from services.agent_history_service import AgentHistoryService
     from services.agent_service import AgentService
 
@@ -810,7 +875,10 @@ async def router_app_context(
 
     test_ctx = TestAppContext(bot=router_bot, dispatcher=Dispatcher(storage=MemoryStorage()))
     test_ctx.agent_history_service = AgentHistoryService(agent_archive)
-    test_ctx.agent_service = AgentService(router_bot, memory_redis, test_ctx.db_service, test_ctx.agent_history_service)
+    history = test_ctx.agent_history_service
+    test_ctx.agent_service = AgentService(
+        router_bot, memory_redis, test_ctx.db_service, history, AgentFileService(router_bot, history)
+    )
 
     # Patch the global app_context singleton so filters (like ChatInOption) use test services
     # Need to patch both the source module AND the importing module

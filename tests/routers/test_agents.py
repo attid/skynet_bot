@@ -11,6 +11,7 @@ import pytest
 from aiogram import types
 
 from other import constants
+from db.repositories import AgentMessageRecord
 from other.bot_marker import MARKER_CHAR, marker_url
 from middlewares.agent_history import AgentHistoryMiddleware
 from other.constants import Agent
@@ -155,7 +156,16 @@ async def test_direct_call_hands_the_task_to_the_agent(mock_telegram, mock_agent
         "reply_to_message_id": 101,
         "author": {"user_id": USER_ID, "username": "user", "full_name": "User"},
         "text": "сделай транзакцию на выплату дивиденда",
-        "context": {"quote": None, "reply_message_id": None, "reply_text": None, "reply_author": None},
+        "media_group_id": None,
+        "attachments": [],
+        "context": {
+            "quote": None,
+            "reply_message_id": None,
+            "reply_text": None,
+            "reply_author": None,
+            "media_group_id": None,
+            "attachments": [],
+        },
     }
     # The task is taken: the reaction and one typing action follow, nothing else is said
     methods = _methods(mock_telegram)
@@ -289,6 +299,8 @@ async def test_reply_to_a_regular_agent_message_continues_with_the_context(
         "reply_message_id": ANSWER_ID,
         "reply_text": "Предыдущий ответ",
         "reply_author": "Bot",
+        "media_group_id": None,
+        "attachments": [],
     }
     assert not router_app_context.ai_service.talk.called
     assert _methods(mock_telegram).count("setMessageReaction") == 1
@@ -303,7 +315,14 @@ async def test_reply_to_a_rich_agent_message_is_recognised(mock_telegram, mock_a
     body = mock_agent.requests[0]["json"]
     assert body["text"] == "Объясни"
     # A rich message has no text to quote
-    assert body["context"] == {"quote": None, "reply_message_id": ANSWER_ID, "reply_text": None, "reply_author": "Bot"}
+    assert body["context"] == {
+        "quote": None,
+        "reply_message_id": ANSWER_ID,
+        "reply_text": None,
+        "reply_author": "Bot",
+        "media_group_id": None,
+        "attachments": [],
+    }
 
 
 async def test_reply_after_a_restart_needs_no_memory(mock_telegram, mock_agent, router_app_context, agent_token):
@@ -627,3 +646,264 @@ async def test_both_update_types_are_requested_from_telegram(router_app_context)
     dp = _dispatcher(router_app_context)
 
     assert {"message", "edited_message"} <= set(dp.resolve_used_update_types())
+
+
+# === Stage 3: captions and files ===
+
+
+def _document(file_id):
+    return types.Document(
+        file_id=file_id, file_unique_id=f"u-{file_id}", file_name="reg.xlsx", mime_type="x/sheet", file_size=145236
+    )
+
+
+def _photo(file_id):
+    return [types.PhotoSize(file_id=file_id, file_unique_id=f"u-{file_id}", width=1, height=1)]
+
+
+def _bot_file_message(bot_id, caption="Пришлите реестр", owner="vasya", message_id=ANSWER_ID):
+    """A file the agent published: the marker is the last entity of its caption."""
+    entity = types.MessageEntity(type="text_link", offset=len(caption), length=1, url=marker_url(owner))
+    return types.Message(
+        message_id=message_id,
+        date=datetime.datetime.now(),
+        chat=_group(),
+        from_user=types.User(id=bot_id, is_bot=True, first_name="Bot", username="bot"),
+        caption=caption + MARKER_CHAR,
+        caption_entities=[entity],
+        document=types.Document(
+            file_id="vasya_doc", file_unique_id="uv", file_name="шаблон.xlsx", mime_type="x/sheet", file_size=1000
+        ),
+    )
+
+
+def _attachment(file_id, kind="document"):
+    return {
+        "type": kind,
+        "file_id": file_id,
+        "file_unique_id": f"u-{file_id}",
+        "name": "reg.xlsx" if kind == "document" else None,
+        "mime_type": "x/sheet" if kind == "document" else None,
+        "size": 145236 if kind == "document" else None,
+    }
+
+
+async def test_a_caption_that_names_the_agent_is_a_task_with_the_file(
+    mock_telegram, mock_agent, router_app_context, agent_token
+):
+    dp = _dispatcher(router_app_context)
+
+    await dp.feed_update(
+        bot=router_app_context.bot, update=_update(None, caption="Вася, проверь документ", document=_document("d1"))
+    )
+
+    body = mock_agent.requests[0]["json"]
+    assert body["text"] == "проверь документ"
+    assert body["attachments"] == [_attachment("d1")]
+    assert body["media_group_id"] is None
+    assert body["context"]["attachments"] == [] and body["context"]["media_group_id"] is None
+    assert _methods(mock_telegram).count("setMessageReaction") == 1
+
+
+async def test_a_file_in_reply_to_the_agent_is_a_task_without_text(
+    mock_telegram, mock_agent, router_app_context, agent_token
+):
+    """The contract's example: a file sent in answer to the agent's request, no words."""
+    dp = _dispatcher(router_app_context)
+
+    await dp.feed_update(
+        bot=router_app_context.bot,
+        update=_update(None, document=_document("d2"), reply_to=_bot_file_message(router_app_context.bot.id)),
+    )
+
+    body = mock_agent.requests[0]["json"]
+    assert body["text"] == ""
+    assert body["attachments"] == [_attachment("d2")]
+    assert body["media_group_id"] is None
+    assert body["context"] == {
+        "quote": None,
+        "reply_message_id": ANSWER_ID,
+        "reply_text": "Пришлите реестр",
+        "reply_author": "Bot",
+        "media_group_id": None,
+        "attachments": [
+            {
+                "type": "document",
+                "file_id": "vasya_doc",
+                "file_unique_id": "uv",
+                "name": "шаблон.xlsx",
+                "mime_type": "x/sheet",
+                "size": 1000,
+            }
+        ],
+    }
+    assert _methods(mock_telegram).count("setMessageReaction") == 1
+
+
+async def test_text_in_reply_to_a_file_of_the_agent_is_a_task(mock_agent, router_app_context, agent_token):
+    dp = _dispatcher(router_app_context)
+
+    await dp.feed_update(
+        bot=router_app_context.bot,
+        update=_update("что это?", reply_to=_bot_file_message(router_app_context.bot.id)),
+    )
+
+    body = mock_agent.requests[0]["json"]
+    assert body["text"] == "что это?"
+    assert body["attachments"] == []
+    assert body["context"]["attachments"][0]["file_id"] == "vasya_doc"
+
+
+async def test_an_old_file_replied_to_is_registered_before_harness_is_called(
+    mock_agent, router_app_context, agent_token, agent_archive
+):
+    """A reply to a file that predates the archive: the file is registered first, under its own message."""
+    harness_calls_seen_at_registration = []
+    original = agent_archive.insert_if_absent
+
+    async def spying(record):
+        harness_calls_seen_at_registration.append(len(mock_agent.requests))
+        return await original(record)
+
+    agent_archive.insert_if_absent = spying
+    old_date = datetime.datetime(2025, 11, 2, 9, 30, 0, tzinfo=datetime.timezone.utc)
+    old = types.Message(
+        message_id=77,
+        date=old_date,
+        chat=_group(),
+        from_user=types.User(id=555, is_bot=False, first_name="Пётр", username="peter"),
+        caption="Реестр за октябрь",
+        document=_document("old"),
+    )
+    dp = _dispatcher(router_app_context)
+
+    await dp.feed_update(bot=router_app_context.bot, update=_update("Вася, проверь это", reply_to=old))
+
+    assert harness_calls_seen_at_registration == [0]
+    assert len(mock_agent.requests) == 1
+    record = agent_archive.of(77)
+    assert record.date == old_date and record.user_id == 555 and record.author_type == "user"
+    assert record.text == "Реестр за октябрь" and record.attachments[0]["file_id"] == "old"
+
+
+async def test_registration_never_replaces_what_the_archive_holds(
+    mock_agent, router_app_context, agent_token, agent_archive
+):
+    newer = AgentMessageRecord(
+        chat_id=CHAT,
+        message_id=77,
+        date=datetime.datetime(2025, 11, 2, 9, 30, tzinfo=datetime.timezone.utc),
+        edited_at=datetime.datetime(2025, 11, 3, 9, 30, tzinfo=datetime.timezone.utc),
+        thread_id=None,
+        author_type="user",
+        user_id=555,
+        username="peter",
+        full_name="Пётр",
+        sender_chat_id=None,
+        text="Реестр (исправлен)",
+        reply_to_message_id=None,
+        media_group_id=None,
+        attachments=[_attachment("old")],
+    )
+    agent_archive.records[(CHAT, 77)] = newer
+    old = types.Message(
+        message_id=77,
+        date=datetime.datetime(2025, 11, 2, 9, 30, tzinfo=datetime.timezone.utc),
+        chat=_group(),
+        from_user=types.User(id=555, is_bot=False, first_name="Пётр"),
+        caption="Реестр за октябрь",
+        document=_document("old"),
+    )
+    dp = _dispatcher(router_app_context)
+
+    await dp.feed_update(bot=router_app_context.bot, update=_update("Вася, проверь это", reply_to=old))
+
+    assert agent_archive.of(77) is newer
+    assert len(mock_agent.requests) == 1
+
+
+async def test_a_file_without_an_address_only_reaches_the_archive(
+    mock_telegram, mock_agent, router_app_context, agent_token, agent_archive
+):
+    dp = _dispatcher(router_app_context)
+
+    await dp.feed_update(bot=router_app_context.bot, update=_update(None, document=_document("d3")))
+
+    assert mock_agent.requests == []
+    assert mock_telegram.get_requests() == []
+    record = agent_archive.of(101)
+    assert record.attachments == [_attachment("d3")] and record.text == ""
+
+
+async def test_an_album_addressed_to_the_agent_is_handed_over_once(
+    mock_telegram, mock_agent, router_app_context, agent_token, agent_archive
+):
+    dp = _dispatcher(router_app_context)
+    answer = _bot_rich_message(router_app_context.bot.id)
+
+    for number, message_id in enumerate((301, 302, 303)):
+        await dp.feed_update(
+            bot=router_app_context.bot,
+            update=_update(
+                None, message_id=message_id, photo=_photo(f"p{number}"), media_group_id="900", reply_to=answer
+            ),
+        )
+
+    assert len(mock_agent.requests) == 1
+    body = mock_agent.requests[0]["json"]
+    assert body["media_group_id"] == "900"
+    assert body["reply_to_message_id"] == 301  # the first element carries the task
+    assert body["attachments"][0]["file_id"] == "p0"
+    # every element is in the archive, Harness can list the rest through the history
+    assert [agent_archive.of(message_id).attachments[0]["file_id"] for message_id in (301, 302, 303)] == [
+        "p0",
+        "p1",
+        "p2",
+    ]
+    assert _methods(mock_telegram).count("setMessageReaction") == 1
+
+
+async def test_a_late_album_element_only_reaches_the_archive(
+    mock_telegram, mock_agent, router_app_context, agent_token, agent_archive
+):
+    dp = _dispatcher(router_app_context)
+    answer = _bot_rich_message(router_app_context.bot.id)
+
+    await dp.feed_update(
+        bot=router_app_context.bot,
+        update=_update(None, message_id=401, photo=_photo("p0"), media_group_id="901", reply_to=answer),
+    )
+    # the album keeps arriving after the task is already out
+    await dp.feed_update(
+        bot=router_app_context.bot,
+        update=_update(None, message_id=402, photo=_photo("p1"), media_group_id="901", reply_to=answer),
+    )
+
+    assert len(mock_agent.requests) == 1
+    assert agent_archive.of(402) is not None
+    assert _methods(mock_telegram).count("setMessageReaction") == 1
+
+
+async def test_two_replies_with_different_albums_are_two_tasks(mock_agent, router_app_context, agent_token):
+    dp = _dispatcher(router_app_context)
+    answer = _bot_rich_message(router_app_context.bot.id)
+
+    for media_group_id in ("902", "903"):
+        await dp.feed_update(
+            bot=router_app_context.bot,
+            update=_update(None, photo=_photo("p"), media_group_id=media_group_id, reply_to=answer),
+        )
+
+    assert [request["json"]["media_group_id"] for request in mock_agent.requests] == ["902", "903"]
+
+
+async def test_separate_files_without_an_album_are_separate_tasks(mock_agent, router_app_context, agent_token):
+    dp = _dispatcher(router_app_context)
+    answer = _bot_rich_message(router_app_context.bot.id)
+
+    for file_id in ("s1", "s2"):
+        await dp.feed_update(
+            bot=router_app_context.bot, update=_update(None, document=_document(file_id), reply_to=answer)
+        )
+
+    assert [request["json"]["attachments"][0]["file_id"] for request in mock_agent.requests] == ["s1", "s2"]

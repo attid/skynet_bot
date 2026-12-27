@@ -5,12 +5,13 @@ never lets a late original overwrite a stored edit, and an older edit never repl
 a newer one. Nothing is deleted and no versions are kept.
 """
 
+import json
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select
-from sqlalchemy.dialects.postgresql import insert as postgres_insert
+from sqlalchemy import and_, cast, exists, func, literal, or_, select
+from sqlalchemy.dialects.postgresql import JSONB, insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from db.repositories.base import BaseRepository
@@ -100,6 +101,42 @@ class AgentMessagesRepository(BaseRepository):
             where=fresh >= stored,
         )
         await self.session.execute(statement)
+
+    async def async_insert_if_absent(self, record: AgentMessageRecord) -> bool:
+        """Store the record only when its message is not archived yet.
+
+        Used for a replied message that predates the archive: the copy Telegram
+        attaches to a reply is older than what the archive may already hold, so
+        nothing is ever replaced here. Returns whether the record was stored.
+        """
+        insert = sqlite_insert if self._dialect == "sqlite" else postgres_insert
+        values = {"chat_id": record.chat_id, "message_id": record.message_id, "date": record.date}
+        values.update({column: getattr(record, column) for column in _VERSION_COLUMNS})
+        statement = (
+            insert(AgentMessage).values(**values).on_conflict_do_nothing(index_elements=["chat_id", "message_id"])
+        )
+        result = await self.session.execute(statement)
+        return bool(result.rowcount)
+
+    async def async_find_file(self, chat_id: int, file_id: str) -> AgentMessageRecord | None:
+        """The earliest archived message of the chat that carries the file.
+
+        This is what gives the file to the chat and to no other: ``None`` means the
+        chat never had such a file, whatever the caller knows about it.
+        """
+        statement = select(AgentMessage).where(AgentMessage.chat_id == chat_id)
+        if self._dialect == "postgresql":
+            contained = cast(literal(json.dumps([{"file_id": file_id}])), JSONB)
+            statement = statement.where(AgentMessage.attachments.op("@>")(contained))
+        else:
+            element = func.json_each(AgentMessage.attachments).table_valued("value")
+            has_id = func.json_extract(element.c.value, "$.file_id") == file_id
+            statement = statement.where(
+                exists(select(literal(1)).select_from(element).where(has_id)).correlate(AgentMessage)
+            )
+        statement = statement.order_by(AgentMessage.date.asc(), AgentMessage.message_id.asc()).limit(1)
+        row = (await self.session.execute(statement)).scalars().first()
+        return self._record(row) if row is not None else None
 
     async def async_list(self, chat_id: int, query: AgentMessageQuery) -> list[AgentMessageRecord]:
         """Records of the chat matching every filter, oldest first, at most ``limit`` of them.

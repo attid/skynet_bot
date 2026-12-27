@@ -7,6 +7,7 @@ Telegram and Harness are the mock servers of ``tests/conftest.py``.
 import datetime
 import json
 
+import aiohttp
 import pytest
 from pydantic import SecretStr
 from aiohttp.test_utils import TestClient, TestServer
@@ -18,6 +19,7 @@ from other.constants import Agent
 from other.talk_context import TalkContext
 from db.repositories import AgentMessageRecord
 from services.agent_history_service import AgentHistoryService
+from services.agent_file_service import FILE_LIMIT_BYTES, AgentFileService
 from services.agent_service import TEXT_LIMIT, AgentService
 from tests.conftest import AGENT_TOKEN
 from tests.fakes import FakeDatabaseService
@@ -36,7 +38,10 @@ def agents(monkeypatch):
 
 @pytest.fixture
 async def api(router_bot, memory_redis, agent_token, agents, agent_archive):
-    service = AgentService(router_bot, memory_redis, FakeDatabaseService(), AgentHistoryService(agent_archive))
+    history = AgentHistoryService(agent_archive)
+    service = AgentService(
+        router_bot, memory_redis, FakeDatabaseService(), history, AgentFileService(router_bot, history)
+    )
     client = TestClient(TestServer(service.build_app()))
     await client.start_server()
     yield service, client
@@ -121,11 +126,15 @@ async def test_send_task_posts_the_contract_body(api, mock_agent, agent_server_c
         "reply_to_message_id": 101,
         "author": {"user_id": 123, "username": "ivan", "full_name": "Иван"},
         "text": "проверь расчёт",
+        "media_group_id": None,
+        "attachments": [],
         "context": {
             "quote": "30 участников",
             "reply_message_id": 450,
             "reply_text": "30 участников по 5",
             "reply_author": "Пётр",
+            "media_group_id": None,
+            "attachments": [],
         },
     }
 
@@ -649,3 +658,361 @@ async def test_a_failing_archive_does_not_fail_the_publication(api, agent_archiv
 
     assert response.status == 200
     assert await response.json() == {"ok": True, "message_id": 1001, "chat_id": 456}
+
+
+# === Stage 3: files ===
+
+FILES = "/agent/v1/files/{file_id}"
+MARKER_HTML = '<a href="https://skynet.eurmtl.me/a/vasya">\u200b</a>'
+PDF = b"%PDF-1.4 bytes"
+
+
+def _carrier(message_id, file_id, size=3, mime_type="text/plain", chat_id=456, text=""):
+    return AgentMessageRecord(
+        chat_id=chat_id,
+        message_id=message_id,
+        date=T0,
+        edited_at=None,
+        thread_id=None,
+        author_type="user",
+        user_id=123,
+        username="ivan",
+        full_name="Иван",
+        sender_chat_id=None,
+        text=text,
+        reply_to_message_id=None,
+        media_group_id=None,
+        attachments=[
+            {
+                "type": "document",
+                "file_id": file_id,
+                "file_unique_id": f"u-{file_id}",
+                "name": "reg.xlsx",
+                "mime_type": mime_type,
+                "size": size,
+            }
+        ],
+    )
+
+
+def _upload(**changes):
+    metadata = {
+        "agent": "vasya",
+        "message_id": "5" * 32,
+        "request_id": None,
+        "chat_id": 456,
+        "thread_id": None,
+        "reply_to_message_id": None,
+        "kind": "document",
+        "caption": "Отчёт за декабрь",
+    }
+    metadata.update(changes)
+    return metadata
+
+
+async def _post_file(client, metadata, content=PDF, filename="report.pdf", content_type="application/pdf"):
+    form = aiohttp.FormData()
+    form.add_field("metadata", json.dumps(metadata))
+    form.add_field("file", content, filename=filename, content_type=content_type)
+    return await client.post("/agent/v1/messages", data=form, headers=AUTH)
+
+
+def _sends(mock_telegram, method):
+    return [r["data"] for r in mock_telegram.get_requests() if r["method"] == method]
+
+
+async def test_a_file_is_given_out_only_to_its_own_chat(api, mock_telegram, agent_archive):
+    _, client = api
+    mock_telegram.add_file("doc", PDF, file_path="documents/doc.pdf")
+    _seed(agent_archive, _carrier(501, "doc", size=14, mime_type="application/pdf"))
+    mine = {"agent": "vasya", "chat_id": "456"}
+    url = FILES.format(file_id="doc")
+
+    assert (await client.get(url, params=mine)).status == 401
+    assert (await client.get(url, params={"agent": "nobody", "chat_id": "456"}, headers=AUTH)).status == 403
+    assert (await client.get(url, params={"agent": "vasya"}, headers=AUTH)).status == 400
+    assert (await client.get(url, params={"agent": "vasya", "chat_id": "999"}, headers=AUTH)).status == 403
+    assert mock_telegram.get_requests() == []
+
+    # A file of another chat and an unknown file are refused the same way, before Telegram is asked
+    other = await client.get(FILES.format(file_id="other"), params={"agent": "petr", "chat_id": "999"}, headers=AUTH)
+    assert other.status == 403 and await other.json() == {"ok": False, "error": "file_forbidden"}
+    unknown = await client.get(FILES.format(file_id="never-seen"), params=mine, headers=AUTH)
+    assert unknown.status == 403 and await unknown.json() == {"ok": False, "error": "file_forbidden"}
+    assert mock_telegram.get_requests() == []
+
+    response = await client.get(url, params=mine, headers=AUTH)
+
+    assert response.status == 200
+    assert await response.read() == PDF
+    assert response.content_type == "application/pdf"
+    assert [r["method"] for r in mock_telegram.get_requests()] == ["getFile"]
+
+
+async def test_a_file_telegram_cannot_give_out_is_unavailable(api, mock_telegram, agent_archive):
+    _, client = api
+    _seed(agent_archive, _carrier(501, "gone", size=None))
+    mock_telegram.fail_next_call("getFile", "Bad Request: file is too big")
+
+    response = await client.get(FILES.format(file_id="gone"), params={"agent": "vasya", "chat_id": "456"}, headers=AUTH)
+
+    assert response.status == 404
+    assert await response.json() == {"ok": False, "error": "file_unavailable"}
+
+
+async def test_an_oversized_file_is_refused_by_what_the_archive_knows(api, mock_telegram, agent_archive):
+    _, client = api
+    _seed(agent_archive, _carrier(501, "big", size=FILE_LIMIT_BYTES + 1))
+
+    response = await client.get(FILES.format(file_id="big"), params={"agent": "vasya", "chat_id": "456"}, headers=AUTH)
+
+    assert response.status == 413
+    assert await response.json() == {"ok": False, "error": "file_too_large"}
+    assert mock_telegram.get_requests() == []
+
+
+async def test_a_file_is_published_as_a_document_and_archived_with_its_telegram_file_id(
+    api, mock_telegram, agent_archive
+):
+    _, client = api
+
+    response = await _post_file(client, _upload())
+
+    assert response.status == 200
+    assert await response.json() == {"ok": True, "message_id": 1001, "chat_id": 456}
+    sent = _sends(mock_telegram, "sendDocument")
+    assert len(sent) == 1
+    assert sent[0]["chat_id"] == "456" and sent[0]["parse_mode"] == "HTML"
+    assert sent[0]["caption"] == "Отчёт за декабрь" + MARKER_HTML  # the caption carries the marker
+    assert sent[0]["document"]["filename"] == "report.pdf" and sent[0]["document"]["size"] == len(PDF)
+    assert mock_telegram.files_by_id["up1"]["content"] == PDF
+    record = agent_archive.of(1001, 456)
+    assert record.author_type == "bot" and record.text == "Отчёт за декабрь"
+    # Telegram answers with the file_id of the upload and the type of the part it received
+    assert record.attachments[0] == {
+        "type": "document",
+        "file_id": "up1",
+        "file_unique_id": "u-up1",
+        "name": "report.pdf",
+        "mime_type": sent[0]["document"]["content_type"],
+        "size": len(PDF),
+    }
+
+
+async def test_a_photo_is_published_as_a_photo(api, mock_telegram, agent_archive):
+    _, client = api
+
+    response = await _post_file(
+        client,
+        _upload(kind="photo", caption="<b>Фото</b>", parse_mode="html"),
+        content=b"\xff\xd8jpeg",
+        filename="shot.jpg",
+        content_type="image/jpeg",
+    )
+
+    assert response.status == 200
+    assert len(_sends(mock_telegram, "sendPhoto")) == 1
+    assert _sends(mock_telegram, "sendPhoto")[0]["caption"] == f"<b>Фото</b>{MARKER_HTML}"
+    record = agent_archive.of(1001, 456)
+    assert record.attachments[0]["type"] == "photo" and record.attachments[0]["file_id"] == "up1"
+    assert record.text == "Фото"
+
+
+async def test_a_file_publication_answers_in_the_topic_of_the_task(api, mock_telegram, agent_archive):
+    _, client = api
+
+    response = await _post_file(client, _upload(thread_id=77, reply_to_message_id=555))
+
+    assert response.status == 200
+    sent = _sends(mock_telegram, "sendDocument")[0]
+    assert sent["message_thread_id"] == "77"
+    assert json.loads(sent["reply_parameters"])["message_id"] == 555
+    record = agent_archive.of(1001, 456)
+    assert record.thread_id == 77 and record.reply_to_message_id == 555
+
+
+async def test_a_file_publication_is_deduplicated_like_a_text(api, mock_telegram):
+    _, client = api
+
+    first = await _post_file(client, _upload())
+    repeat = await _post_file(client, _upload())
+
+    assert first.status == 200
+    assert repeat.status == 200 and await repeat.json() == {"ok": False, "duplicate": True}
+    assert len(_sends(mock_telegram, "sendDocument")) == 1
+
+
+async def test_a_file_publication_for_a_foreign_chat_is_refused_before_anything_is_sent(
+    api, mock_telegram, agent_archive, memory_redis
+):
+    _, client = api
+
+    response = await _post_file(client, _upload(agent="petr", chat_id=456))
+    assert response.status == 403 and await response.json() == {"ok": False, "error": "chat_forbidden"}
+
+    response = await _post_file(client, _upload(agent="nobody"))
+    assert response.status == 403 and await response.json() == {"ok": False, "error": "agent_forbidden"}
+
+    assert mock_telegram.get_requests() == []
+    assert memory_redis.values == {}
+    assert agent_archive.calls == []
+
+
+async def test_a_file_publication_needs_the_token(api, mock_telegram):
+    _, client = api
+    form = aiohttp.FormData()
+    form.add_field("metadata", json.dumps(_upload()))
+    form.add_field("file", PDF, filename="report.pdf", content_type="application/pdf")
+
+    response = await client.post("/agent/v1/messages", data=form)
+
+    assert response.status == 401
+    assert mock_telegram.get_requests() == []
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"kind": "video"},
+        {"kind": None},
+        {"caption": ""},
+        {"caption": "   "},
+        {"caption": None},
+        {"message_id": None},
+        {"parse_mode": "markdown"},
+        {"caption": "x" * 1024},
+        {"caption": "<b>" + "x" * 1023 + "</b>"},  # 1023 visible characters leave no room for the marker
+    ],
+)
+async def test_a_file_publication_with_bad_metadata_is_refused(api, mock_telegram, memory_redis, changes):
+    _, client = api
+
+    response = await _post_file(client, _upload(**changes))
+
+    assert response.status == 400
+    assert await response.json() == {"ok": False, "error": "invalid_request"}
+    assert mock_telegram.get_requests() == []
+    assert memory_redis.values == {}
+
+
+async def test_a_caption_of_1023_visible_characters_fits(api, mock_telegram):
+    _, client = api
+
+    response = await _post_file(client, _upload(caption="x" * 1023))
+
+    assert response.status == 200
+    assert len(_sends(mock_telegram, "sendDocument")) == 1
+
+
+async def test_a_request_without_the_file_part_is_refused(api, mock_telegram):
+    _, client = api
+    form = aiohttp.FormData()
+    form.add_field("metadata", json.dumps(_upload()))
+
+    response = await client.post("/agent/v1/messages", data=form, headers=AUTH)
+
+    assert response.status == 400
+    assert mock_telegram.get_requests() == []
+
+
+async def test_metadata_that_is_not_a_json_object_is_refused(api, mock_telegram):
+    _, client = api
+    for raw in ("not json", "[1, 2]"):
+        form = aiohttp.FormData()
+        form.add_field("metadata", raw)
+        form.add_field("file", PDF, filename="report.pdf", content_type="application/pdf")
+
+        response = await client.post("/agent/v1/messages", data=form, headers=AUTH)
+
+        assert response.status == 400
+    assert mock_telegram.get_requests() == []
+
+
+@pytest.mark.parametrize("extra", [1, 200 * 1024])
+async def test_an_oversized_upload_is_refused(api, mock_telegram, memory_redis, extra):
+    """A byte over the limit is caught as it is read; a body far over it is cut by the server itself."""
+    _, client = api
+
+    response = await _post_file(client, _upload(), content=b"x" * (FILE_LIMIT_BYTES + extra))
+
+    assert response.status == 413
+    assert await response.json() == {"ok": False, "error": "file_too_large"}
+    assert mock_telegram.get_requests() == []
+    assert memory_redis.values == {}
+
+
+async def test_the_file_is_sent_under_a_bare_name(api, mock_telegram):
+    _, client = api
+
+    response = await _post_file(client, _upload(), filename="../../etc/passwd")
+
+    assert response.status == 200
+    assert _sends(mock_telegram, "sendDocument")[0]["document"]["filename"] == "passwd"
+
+
+async def test_a_rejected_caption_markup_falls_back_to_plain_text(api, mock_telegram, agent_archive):
+    _, client = api
+    mock_telegram.fail_next_call("sendDocument", "Bad Request: can't parse entities: Unsupported start tag")
+
+    response = await _post_file(client, _upload(caption="Итог: <custom>150</custom>", parse_mode="html"))
+
+    assert response.status == 200
+    captions = [request["caption"] for request in _sends(mock_telegram, "sendDocument")]
+    assert captions == [
+        "Итог: <custom>150</custom>" + MARKER_HTML,
+        "Итог: 150" + MARKER_HTML,
+    ]
+    assert agent_archive.of(1001, 456).text == "Итог: 150"
+
+
+async def test_a_failed_file_delivery_is_reported(api, mock_telegram):
+    _, client = api
+    mock_telegram.add_response("sendDocument", {"ok": False, "description": "Bad Request: chat not found"}, status=400)
+
+    response = await _post_file(client, _upload())
+
+    assert response.status == 500
+    assert await response.json() == {"ok": False, "error": "delivery_failed"}
+    assert len(_sends(mock_telegram, "sendDocument")) == 1
+
+
+# === An album is one task ===
+
+
+def _album_element(media_group_id):
+    return types.Message(
+        message_id=101,
+        date=T0,
+        chat=types.Chat(id=456, type="supergroup", title="Group"),
+        from_user=types.User(id=123, is_bot=False, first_name="Иван"),
+        media_group_id=media_group_id,
+        photo=[types.PhotoSize(file_id="p", file_unique_id="up", width=1, height=1)],
+    )
+
+
+async def test_an_album_is_handed_over_once_and_single_files_always(api, memory_redis):
+    service, _ = api
+
+    assert await service.admit_task(_album_element("900"), VASYA) is True
+    assert await service.admit_task(_album_element("900"), VASYA) is False  # a sibling element of the same album
+    assert await service.admit_task(_album_element("901"), VASYA) is True  # another album
+    assert await service.admit_task(_album_element(None), VASYA) is True  # a single file has no album
+    assert await service.admit_task(_album_element("900"), PETR) is True  # another agent, another task
+    assert sorted(memory_redis.values) == [
+        "agent_album:456:petr:900",
+        "agent_album:456:vasya:900",
+        "agent_album:456:vasya:901",
+    ]
+
+
+async def test_without_redis_an_album_element_still_goes_to_the_agent(api):
+    service, _ = api
+
+    class NoRedis:
+        async def set(self, *args, **kwargs):
+            raise RuntimeError("redis is gone")
+
+    service.redis = NoRedis()
+
+    assert await service.admit_task(_album_element("900"), VASYA) is True
+    assert await service.admit_task(_album_element("900"), VASYA) is True

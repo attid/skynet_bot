@@ -12,6 +12,22 @@ class AgentMessagesRepositoryAdapter:
             await AgentMessagesRepository(session).async_upsert(record)
             await session.commit()
 
+    async def insert_if_absent(self, record):
+        """Store a message only when it is not archived yet; True when it was stored."""
+        from db.repositories import AgentMessagesRepository
+
+        async with self._async_session_pool() as session:
+            stored = await AgentMessagesRepository(session).async_insert_if_absent(record)
+            await session.commit()
+            return stored
+
+    async def find_file(self, chat_id, file_id):
+        """The earliest archived message of the chat that carries the file, or ``None``."""
+        from db.repositories import AgentMessagesRepository
+
+        async with self._async_session_pool() as session:
+            return await AgentMessagesRepository(session).async_find_file(chat_id, file_id)
+
     async def list_messages(self, chat_id, query):
         """Read one page of the chat's history; nothing is written."""
         from db.repositories import AgentMessagesRepository

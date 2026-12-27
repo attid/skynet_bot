@@ -264,3 +264,42 @@ def test_downgrade_drops_only_the_archive():
     assert "DROP TABLE agent_messages;" in tail
     assert "DROP TABLE t_saved_messages" not in tail and "DROP TABLE t_summary" not in tail
     assert "UPDATE alembic_version SET version_num='fdbd5d0bbfcb'" in tail
+
+
+# === A file of the chat ===
+
+DOCUMENT = {
+    "type": "document",
+    "file_id": "BQACAg_x",
+    "file_unique_id": "AgAD_x",
+    "name": "reg.xlsx",
+    "mime_type": None,
+    "size": 10,
+}
+
+
+async def test_a_new_record_is_stored_and_an_archived_one_is_left_alone(repo):
+    await _store(repo, _record(1, text="правка", edited_at=T0 + timedelta(minutes=5)))
+
+    assert await repo.async_insert_if_absent(_record(2, text="новое")) is True
+    # the copy Telegram attaches to a reply is older than what the archive holds
+    assert await repo.async_insert_if_absent(_record(1, text="оригинал")) is False
+    await repo.session.commit()
+
+    rows = await _rows(repo)
+    assert [(row.message_id, row.text) for row in rows] == [(1, "правка"), (2, "новое")]
+
+
+async def test_a_file_is_found_in_its_chat_only(repo):
+    await _store(
+        repo,
+        _record(5, minutes=5, attachments=[DOCUMENT]),
+        _record(1, attachments=[DOCUMENT]),
+        _record(9, chat_id=-1001111222233, attachments=[{"file_id": "other", "type": "photo"}]),
+    )
+
+    earliest = await repo.async_find_file(CHAT, "BQACAg_x")
+    assert earliest.message_id == 1
+    assert await repo.async_find_file(CHAT, "other") is None
+    assert await repo.async_find_file(-1001111222233, "BQACAg_x") is None
+    assert await repo.async_find_file(CHAT, "never-seen") is None

@@ -22,6 +22,7 @@ from other.aiogram_tools import ReplyToBot
 from other.bot_marker import owner_of, skynet_addressed, split_address
 from other.constants import Agent
 from other.talk_context import talk_context_from_message
+from services.agent_history_service import attachments_of
 from services.app_context import AppContext
 
 router = Router()
@@ -46,15 +47,20 @@ def agent_by_owner(owner: str | None) -> Agent | None:
     return next((agent for agent in constants.AGENTS if agent.owner == owner), None)
 
 
+def _text_of(message: Message) -> str:
+    """The text of a message, or its caption when it carries a file."""
+    return message.text or message.caption or ""
+
+
 class AgentAddress(Filter):
-    """A message that starts with the name of an agent allowed in this chat.
+    """A text or a caption that starts with the name of an agent allowed in this chat.
 
     Groups only: an agent is never bound to a private chat, so in a private chat and
     in a foreign group the name starts nothing and the usual routing takes over.
     """
 
     async def __call__(self, message: Message) -> bool | dict[str, Any]:
-        agent, task_text = agent_by_address(message.text, message.chat.id)
+        agent, task_text = agent_by_address(_text_of(message), message.chat.id)
         if agent is None:
             return False
         return {"agent": agent, "task_text": task_text}
@@ -65,15 +71,19 @@ class AgentReply(Filter):
 
     Skipped when the text names the general Skynet: the explicit address wins. A reply
     to a message without a marker, or with the marker of somebody else, is left alone.
+    A file sent in reply with no text at all is a task too, as long as there is a file.
     """
 
     async def __call__(self, message: Message, bot: Bot) -> bool | dict[str, Any]:
-        if not message.text or skynet_addressed(message.text):
+        text = _text_of(message)
+        if text and skynet_addressed(text):
             return False
         if not await ReplyToBot()(message, bot):
             return False
         agent = agent_by_owner(owner_of(message.reply_to_message))
         if agent is None or message.chat.id not in agent.chat_ids:
+            return False
+        if not text and not attachments_of(message):
             return False
         return {"agent": agent}
 
@@ -82,6 +92,8 @@ async def _dispatch(message: Message, bot: Bot, app_context: AppContext, agent: 
     """Hand the text to the agent and show that the task was taken."""
     if not app_context or not app_context.agent_service:
         raise ValueError("app_context with agent_service required")
+    if not await app_context.agent_service.admit_task(message, agent):
+        return  # another element of the same album already went to the agent
     accepted = await app_context.agent_service.send_task(agent, message, text, talk_context_from_message(message))
     if not accepted:
         await message.reply(UNAVAILABLE_TEXT.format(html.escape(agent.name)))
@@ -114,7 +126,7 @@ async def cmd_agent_call(message: Message, bot: Bot, app_context: AppContext, ag
 
 @router.message(AgentReply())
 async def cmd_agent_reply(message: Message, bot: Bot, app_context: AppContext, agent: Agent) -> None:
-    await _dispatch(message, bot, app_context, agent, message.text or "")
+    await _dispatch(message, bot, app_context, agent, _text_of(message))
 
 
 @router.edited_message()
