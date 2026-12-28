@@ -26,8 +26,12 @@ from typing import Any
 
 from loguru import logger
 
-from db.repositories import AUTHOR_ANONYMOUS, AUTHOR_BOT, AUTHOR_CHANNEL, AUTHOR_USER, AgentMessageRecord
-from other.bot_marker import strip_marker
+from other.message_reader import (
+    exists,
+    is_readable,
+    record_from_mtproto,
+    time_from_mtproto,
+)
 from other.pyro_tools import get_pyro_app
 from services.agent_history_service import AgentHistoryService, HistoryFilter
 from services.repositories.agent_messages import AgentMessagesRepositoryAdapter
@@ -70,118 +74,14 @@ def window_start(days: int, now: datetime | None = None) -> datetime:
     return moment.astimezone(timezone.utc) - timedelta(days=days)
 
 
-def _utc(value: datetime) -> datetime:
-    """A Telegram time in UTC. Pyrogram hands out naive timestamps in the local time of the
-    machine (UTC in a container, something else on a laptop): a naive value is local time."""
-    if value.tzinfo is None:
-        value = value.astimezone()
-    return value.astimezone(timezone.utc)
-
-
-def exists(message: Any) -> bool:
-    """A message that is there; a deleted id comes back without a date."""
-    return getattr(message, "date", None) is not None
-
-
 def is_content(message: Any, include_bots: bool = False) -> bool:
     """Whether the message belongs in the archive: said by a person, not a service event."""
-    if not exists(message) or getattr(message, "service", None) is not None:
+    if not is_readable(message):
         return False
     user = getattr(message, "from_user", None)
     if not include_bots and user is not None and getattr(user, "is_bot", False):
         return False
     return True
-
-
-def author_type_of(message: Any) -> str:
-    """Who speaks: a member, the bot, a channel, or an anonymous administrator."""
-    sender = getattr(message, "sender_chat", None)
-    if sender is not None:
-        return AUTHOR_CHANNEL if getattr(sender, "type", None) == "channel" else AUTHOR_ANONYMOUS
-    user = getattr(message, "from_user", None)
-    return AUTHOR_BOT if user is not None and getattr(user, "is_bot", False) else AUTHOR_USER
-
-
-def _full_name(user: Any) -> str | None:
-    if user is None:
-        return None
-    parts = [getattr(user, "first_name", None), getattr(user, "last_name", None)]
-    return " ".join(part for part in parts if part) or None
-
-
-def _attachment(kind: str, file: Any, *, name: str | None = None, mime_type: str | None = None) -> dict[str, Any]:
-    return {
-        "type": kind,
-        "file_id": getattr(file, "file_id", None),
-        "file_unique_id": getattr(file, "file_unique_id", None),
-        "name": name,
-        "mime_type": mime_type,
-        "size": getattr(file, "file_size", None),
-    }
-
-
-def attachments_from(message: Any) -> list[dict[str, Any]]:
-    """Metadata of the files of a message, in the shape of the archive; a photo as its largest size."""
-    out: list[dict[str, Any]] = []
-    photo = getattr(message, "photo", None) or []
-    if photo:
-        out.append(_attachment("photo", photo[-1]))
-    document = getattr(message, "document", None)
-    if document is not None:
-        out.append(
-            _attachment(
-                "document",
-                document,
-                name=getattr(document, "file_name", None),
-                mime_type=getattr(document, "mime_type", None),
-            )
-        )
-    for kind in ("video", "animation", "audio"):
-        file = getattr(message, kind, None)
-        if file is not None:
-            out.append(
-                _attachment(
-                    kind, file, name=getattr(file, "file_name", None), mime_type=getattr(file, "mime_type", None)
-                )
-            )
-    voice = getattr(message, "voice", None)
-    if voice is not None:
-        out.append(_attachment("voice", voice, mime_type=getattr(voice, "mime_type", None)))
-    video_note = getattr(message, "video_note", None)
-    if video_note is not None:
-        out.append(_attachment("video_note", video_note))
-    sticker = getattr(message, "sticker", None)
-    if sticker is not None:
-        out.append(_attachment("sticker", sticker))
-    return out
-
-
-def record_from(message: Any, chat_id: int) -> AgentMessageRecord:
-    """The archive record of a message read through MTProto.
-
-    The topic of a forum message is not exposed by this Pyrogram version, so
-    ``thread_id`` stays empty for a backfilled record.
-    """
-    user = getattr(message, "from_user", None)
-    sender = getattr(message, "sender_chat", None)
-    edit_date = getattr(message, "edit_date", None)
-    text = getattr(message, "text", None) or getattr(message, "caption", None) or ""
-    return AgentMessageRecord(
-        chat_id=chat_id,
-        message_id=message.id,
-        date=_utc(message.date),
-        edited_at=_utc(edit_date) if edit_date is not None else None,
-        thread_id=None,
-        author_type=author_type_of(message),
-        user_id=getattr(user, "id", None),
-        username=getattr(user, "username", None),
-        full_name=_full_name(user),
-        sender_chat_id=getattr(sender, "id", None),
-        text=strip_marker(text) or "",
-        reply_to_message_id=getattr(message, "reply_to_message_id", None),
-        media_group_id=getattr(message, "media_group_id", None),
-        attachments=attachments_from(message),
-    )
 
 
 async def _existing_ids(client: Any, chat_id: int, lower: int, upper: int, pause: float = 0.0) -> list[int]:
@@ -276,14 +176,14 @@ async def backfill(
         # window means that everything below it is older too.
         for message in sorted((m for m in messages if exists(m)), key=lambda m: -m.id):
             report.found += 1
-            dated = _utc(message.date)
+            dated = time_from_mtproto(message.date)
             if dated < since:
                 return report
             if not is_content(message, include_bots):
                 report.skipped += 1
                 continue
             if not dry_run:
-                await repository.upsert(record_from(message, chat_id))
+                await repository.upsert(record_from_mtproto(message, chat_id))
             report.stored += 1
             report.oldest = dated if report.oldest is None else min(report.oldest, dated)
         upper = lower - 1

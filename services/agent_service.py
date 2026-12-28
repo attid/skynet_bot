@@ -5,13 +5,20 @@ a task to Harness and waits only for the acceptance; the result arrives later as
 publication on the inbound server. Skynet keeps no task registry: Harness repeats the
 chat, topic and replied message of the task in every publication, and a delivery is
 deduplicated by ``(agent, message_id)`` in Redis for a day.
+
+A message an agent asks for by its id is first looked up in the archive of the groups;
+what the archive does not hold is read through the bot's MTProto session
+(``other.message_reader.py``), a few times an hour per agent, and kept from then on.
 """
 
 import asyncio
 import html
 import json
+import math
 import re
+import time
 import uuid
+from collections import deque
 from dataclasses import dataclass
 from typing import Any
 
@@ -26,6 +33,7 @@ from other import constants
 from other.bot_marker import CAPTION_LIMIT, caption_html, marker_html, signature_html, signature_text
 from other.config_reader import config
 from other.constants import Agent
+from other.message_reader import MessageReader, ReaderUnavailable, TelegramFloodWait
 from other.talk_context import TalkContext
 from services.agent_file_service import FILE_LIMIT_BYTES, AgentFileError, AgentFileService, file_name_of
 from services.agent_history_service import (
@@ -47,7 +55,11 @@ TEXT_LIMIT = 16000
 PATH_PUBLISH = "/agent/v1/messages"
 PATH_CHATS = "/agent/v1/chats"
 PATH_HISTORY = "/agent/v1/history"
+PATH_MESSAGE = "/agent/v1/history/{message_id}"
 PATH_FILES = "/agent/v1/files/{file_id}"
+#: How many messages one agent may have read from Telegram per window; the archive is asked first.
+FETCH_LIMIT_PER_HOUR = 10
+FETCH_WINDOW_SECONDS = 60 * 60
 #: How long the first element of an album keeps its task to itself.
 ALBUM_TTL_SECONDS = 600
 #: What a file may be sent as; anything that is not a photo goes as a document.
@@ -88,13 +100,15 @@ class _Target:
     reply_to_message_id: int | None
 
 
-def _error(status: int, code: str, details: str | None = None) -> web.Response:
-    """An error in the JSON of the contract; ``details`` names the field when there is one."""
+def _error(status: int, code: str, details: str | None = None, extra: dict[str, Any] | None = None) -> web.Response:
+    """An error in the JSON of the contract; ``details`` names the field when there is one,
+    ``extra`` carries what the code promises besides it (``retry_after``)."""
     if code == "duplicate":
         return web.json_response({"ok": False, "duplicate": True}, status=status)
     body: dict[str, Any] = {"ok": False, "error": code}
     if details:
         body["details"] = details
+    body.update(extra or {})
     return web.json_response(body, status=status)
 
 
@@ -177,6 +191,12 @@ def _is_markup_error(exc: TelegramBadRequest) -> bool:
     return any(hint in message for hint in _MARKUP_ERROR_HINTS)
 
 
+def _message_response(chat_id: int, record: Any, links: list[dict[str, str]]) -> web.Response:
+    """The answer to a message read by its id: the record as the history gives it, and the
+    urls hidden behind words, which the archive does not keep."""
+    return web.json_response({"chat_id": chat_id, "message": to_api(record), "links": links})
+
+
 class AgentService:
     """Tasks to Harness and publications from Harness."""
 
@@ -187,6 +207,7 @@ class AgentService:
         db_service: Any,
         history: AgentHistoryService | None = None,
         files: AgentFileService | None = None,
+        reader: MessageReader | None = None,
     ) -> None:
         self.bot = bot
         self.redis = redis
@@ -195,6 +216,13 @@ class AgentService:
         self.history = history
         #: The archive side of the files: what a task replies to, what may be fetched.
         self.files = files
+        #: Reads a message the archive does not hold, through the bot's MTProto session.
+        self.reader = reader
+        #: Telegram reads per agent inside ``fetch_window`` seconds; in memory only, so a
+        #: restart clears them. Tests shorten both.
+        self.fetch_limit = FETCH_LIMIT_PER_HOUR
+        self.fetch_window = FETCH_WINDOW_SECONDS
+        self._fetches: dict[str, deque[float]] = {}
         #: Seconds to wait for Harness to accept a task; tests shorten it.
         self.accept_timeout = ACCEPT_TIMEOUT_SECONDS
         self._runner: web.AppRunner | None = None
@@ -309,6 +337,7 @@ class AgentService:
                 web.post(PATH_PUBLISH, self.handle_publish),
                 web.get(PATH_CHATS, self.handle_chats),
                 web.get(PATH_HISTORY, self.handle_history),
+                web.get(PATH_MESSAGE, self.handle_message),
                 web.get(PATH_FILES, self.handle_file),
             ]
         )
@@ -388,6 +417,77 @@ class AgentService:
                 "next_cursor": page.next_cursor,
             }
         )
+
+    async def handle_message(self, request: web.Request) -> web.Response:
+        """``GET /agent/v1/history/{message_id}``: one message of the chat, by its id.
+
+        The rights are checked before anything is read: the token, the agent, the
+        chat, then the id. The archive is asked first: what it holds is returned
+        without Telegram and without spending the limit. Only a miss is read through
+        the bot's session, at most ``fetch_limit`` times an hour per agent, and then
+        kept: from now on it is in the history and its files can be downloaded.
+        """
+        if not self._check_token(request):
+            return _error(401, "unauthorized")
+        agent = _find_agent(request.query.get("agent"))
+        if agent is None:
+            return _error(403, "agent_forbidden")
+        try:
+            chat_id = _query_int(request.query.get("chat_id"), "chat_id")
+        except _Invalid as exc:
+            return _error(400, "invalid_request", exc.details)
+        if chat_id not in agent.chat_ids:
+            return _error(403, "chat_forbidden")
+        try:
+            message_id = _query_int(request.match_info["message_id"], "message_id")
+        except _Invalid as exc:
+            return _error(400, "invalid_request", exc.details)
+        if message_id < 1:
+            return _error(400, "invalid_request", "message_id must be positive")
+        if self.history is None:
+            return _error(500, "internal_error")
+        stored = await self.history.find_message(chat_id, message_id)
+        if stored is not None:
+            return _message_response(chat_id, stored, [])
+        if self.reader is None:
+            return _error(503, "reader_unavailable")
+        wait = self._reserve_fetch(agent.owner)
+        if wait is not None:
+            logger.info(
+                "agent message read refused: agent={} chat={} message={} retry_after={}",
+                agent.owner,
+                chat_id,
+                message_id,
+                wait,
+            )
+            return _error(429, "rate_limited", extra={"retry_after": wait})
+        try:
+            fetched = await self.reader(chat_id, message_id)
+        except ReaderUnavailable:
+            return _error(503, "reader_unavailable")
+        except TelegramFloodWait as exc:
+            return _error(429, "rate_limited", extra={"retry_after": exc.retry_after})
+        if fetched is None:
+            return _error(404, "message_unavailable")
+        logger.info("agent message read from Telegram: agent={} chat={} message={}", agent.owner, chat_id, message_id)
+        await self.history.store(fetched.record)
+        return _message_response(chat_id, fetched.record, fetched.links)
+
+    def _reserve_fetch(self, owner: str) -> int | None:
+        """Count one Telegram read of the agent inside the window.
+
+        ``None`` when it fits. Otherwise nothing is counted and the seconds are
+        returned that remain until the oldest read of the window has aged out.
+        """
+        now = time.monotonic()
+        reads = self._fetches.setdefault(owner, deque())
+        horizon = now - self.fetch_window
+        while reads and reads[0] <= horizon:
+            reads.popleft()
+        if len(reads) >= self.fetch_limit:
+            return max(1, math.ceil(reads[0] - horizon))
+        reads.append(now)
+        return None
 
     async def handle_file(self, request: web.Request) -> web.Response:
         """``GET /agent/v1/files/{file_id}``: the bytes of a file of one of the agent's groups.

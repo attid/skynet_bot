@@ -778,6 +778,10 @@ class MemoryAgentMessagesRepository:
         self.calls.append(("find_file_by_unique_id", chat_id, 0))
         return self._earliest_with(chat_id, "file_unique_id", file_unique_id)
 
+    async def find_message(self, chat_id, message_id):
+        self.calls.append(("find_message", chat_id, message_id))
+        return self.records.get((chat_id, message_id))
+
     def _earliest_with(self, chat_id, field, value):
         carriers = sorted(
             (
@@ -813,6 +817,29 @@ class MemoryAgentMessagesRepository:
 
 def _version(record):
     return record.edited_at or record.date
+
+
+class FakeMessageReader:
+    """The bot's MTProto session in memory for the agent API: ``messages`` holds what Telegram
+    has, by ``(chat_id, message_id)``; an id that is not there comes back as nothing.
+    ``calls`` records every read; ``fail`` makes a read raise instead.
+    """
+
+    def __init__(self, messages=None):
+        self.messages = dict(messages or {})
+        self.calls: list[tuple[int, int]] = []
+        self.fail: Exception | None = None
+
+    async def __call__(self, chat_id, message_id):
+        self.calls.append((chat_id, message_id))
+        if self.fail is not None:
+            raise self.fail
+        return self.messages.get((chat_id, message_id))
+
+
+@pytest.fixture
+def message_reader():
+    return FakeMessageReader()
 
 
 @pytest.fixture

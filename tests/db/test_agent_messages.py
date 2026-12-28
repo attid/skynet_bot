@@ -322,3 +322,22 @@ async def test_a_file_is_found_by_its_unique_id_whatever_its_id(repo):
     assert await repo.async_find_file_by_unique_id(CHAT, "never-seen") is None
     # The other id is still no id for the exact search
     assert (await repo.async_find_file(CHAT, "BQACAg_again")).message_id == 5
+
+
+async def test_a_message_is_found_by_its_id_in_its_chat_only(repo):
+    await _store(
+        repo,
+        _record(7, text="оригинал"),
+        _record(7, text="правка", minutes=5, edited_at=T0 + timedelta(minutes=5)),
+        _record(7, text="другой чат", chat_id=-1001111222233),
+    )
+
+    found = await repo.async_find_message(CHAT, 7)
+    edited_at = T0 + timedelta(minutes=5)
+    assert found is not None and found.text == "правка"
+    assert found.edited_at == edited_at.replace(tzinfo=None)  # SQLite keeps naive values
+    assert found.chat_id == CHAT and found.message_id == 7
+    other = await repo.async_find_message(-1001111222233, 7)
+    assert other is not None and other.text == "другой чат"
+    assert await repo.async_find_message(CHAT, 8) is None
+    assert await repo.async_find_message(-1009999999999, 7) is None

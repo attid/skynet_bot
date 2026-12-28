@@ -10,7 +10,7 @@
 ## Текущие контракты
 - `skynet-mmwb-ping-pong.md` — heartbeat контракт между SkyNet и MMWB.
 - `skynet-helper-taken-closed.md` — helper-события taken/closed + ACK.
-- [`skynet-agent-api.md`](skynet-agent-api.md) — проект HTTP API v1 между Skynet и Harness. Этапы охватывают обращения и публикации, историю чатов и передачу файлов.
+- [`skynet-agent-api.md`](skynet-agent-api.md) — проект HTTP API v1 между Skynet и Harness. Этапы охватывают обращения и публикации, историю чатов, передачу файлов и чтение сообщения по id.
 
 ## Правила поддержки
 - Изменение публичного контракта требует обновления соответствующего файла в `docs/contracts/` в том же PR.

@@ -382,3 +382,13 @@ def test_to_api_shapes_a_record_like_the_contract():
     assert shaped["edited_at"] == "2026-12-26T12:00:00Z"
     assert shaped["author"] == {"user_id": None, "username": None, "full_name": None, "sender_chat_id": CHAT}
     assert shaped["attachments"] == [] and shaped["text"] == ""
+
+
+async def test_a_message_is_found_by_its_id_in_the_archive_or_not():
+    service, archive = _service()
+    record = record_of(_message(message_id=5))
+    await service.store(record)
+
+    assert await service.find_message(CHAT, 5) == record
+    assert await service.find_message(CHAT, 6) is None
+    assert archive.calls == [("upsert", CHAT, 5), ("find_message", CHAT, 5), ("find_message", CHAT, 6)]

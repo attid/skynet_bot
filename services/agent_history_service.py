@@ -284,7 +284,7 @@ class AgentHistoryService:
         if not self.is_archived(message.chat.id):
             return
         try:
-            await self._store(record_of(message))
+            await self.store(record_of(message))
         except Exception as exc:
             logger.warning("agent archive skipped a message: chat={} error={}", message.chat.id, type(exc).__name__)
 
@@ -293,11 +293,16 @@ class AgentHistoryService:
         if not self.is_archived(message.chat.id):
             return
         try:
-            await self._store(record_of(message, **overrides))
+            await self.store(record_of(message, **overrides))
         except Exception as exc:
             logger.warning("agent archive skipped a bot message: chat={} error={}", message.chat.id, type(exc).__name__)
 
-    async def _store(self, record: AgentMessageRecord) -> None:
+    async def find_message(self, chat_id: int, message_id: int) -> AgentMessageRecord | None:
+        """One message of the chat by its id; ``None`` when the archive does not hold it."""
+        return await self.repository.find_message(chat_id, message_id)
+
+    async def store(self, record: AgentMessageRecord) -> None:
+        """Keep a message; never raises. A write that fails is logged without the text."""
         try:
             async with asyncio.timeout(WRITE_TIMEOUT_SECONDS):
                 await self.repository.upsert(record)

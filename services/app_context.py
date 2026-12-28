@@ -29,6 +29,7 @@ from services.stellar_notification_service import StellarNotificationService
 from services.ban_stats_service import BanStatsService
 from services.burst_spam_service import BurstSpamService
 from services.trigger_service import TriggerService
+from other.message_reader import session_reader
 from services.agent_file_service import AgentFileService
 from services.agent_service import AgentService
 from services.agent_history_service import AgentHistoryService
@@ -174,7 +175,9 @@ class AppContext:
         Called from start.py once the Redis connection is created.
         """
         files = AgentFileService(bot, self.agent_history_service) if self.agent_history_service is not None else None
-        self.agent_service = AgentService(bot, redis, self.db_service, self.agent_history_service, files)
+        self.agent_service = AgentService(
+            bot, redis, self.db_service, self.agent_history_service, files, session_reader
+        )
 
 
 # Singleton instance for backwards compatibility

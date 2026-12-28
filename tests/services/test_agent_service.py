@@ -4,6 +4,7 @@ The server is the real aiohttp application of the service started on a test port
 Telegram and Harness are the mock servers of ``tests/conftest.py``.
 """
 
+import asyncio
 import datetime
 import json
 
@@ -16,9 +17,10 @@ from aiogram import types
 from other import constants
 from other.config_reader import config
 from other.constants import Agent
+from other.message_reader import FetchedMessage, ReaderUnavailable, TelegramFloodWait
 from other.talk_context import TalkContext
 from db.repositories import AgentMessageRecord
-from services.agent_history_service import AgentHistoryService
+from services.agent_history_service import AgentHistoryService, to_api
 from services.agent_file_service import FILE_LIMIT_BYTES, AgentFileService
 from services.agent_service import TEXT_LIMIT, AgentService
 from tests.conftest import AGENT_TOKEN
@@ -37,10 +39,15 @@ def agents(monkeypatch):
 
 
 @pytest.fixture
-async def api(router_bot, memory_redis, agent_token, agents, agent_archive):
+async def api(router_bot, memory_redis, agent_token, agents, agent_archive, message_reader):
     history = AgentHistoryService(agent_archive)
     service = AgentService(
-        router_bot, memory_redis, FakeDatabaseService(), history, AgentFileService(router_bot, history)
+        router_bot,
+        memory_redis,
+        FakeDatabaseService(),
+        history,
+        AgentFileService(router_bot, history),
+        message_reader,
     )
     client = TestClient(TestServer(service.build_app()))
     await client.start_server()
@@ -623,6 +630,147 @@ async def test_history_answer_has_the_shape_of_the_contract(api, agent_archive):
         ],
         "next_cursor": None,
     }
+
+
+# === Harness -> Skynet: one message by its id ===
+
+MESSAGE = "/agent/v1/history/{}"
+LINK = {"text": "регламент", "url": "https://t.me/c/1800264199/12"}
+
+
+def _fetched(message_id, chat_id=456, **changes):
+    """What the bot's session gives for a message the archive lacks."""
+    return FetchedMessage(record=_stored(chat_id, message_id, **changes), links=[LINK])
+
+
+async def _get(client, message_id, agent="vasya", chat_id=456):
+    return await client.get(MESSAGE.format(message_id), params={"agent": agent, "chat_id": str(chat_id)}, headers=AUTH)
+
+
+async def test_a_message_of_the_archive_is_returned_without_telegram(api, agent_archive, message_reader):
+    _, client = api
+    kept = _stored(456, 501, text="Инструкция")
+    _seed(agent_archive, kept)
+
+    response = await _get(client, 501)
+
+    assert response.status == 200
+    assert await response.json() == {"chat_id": 456, "message": to_api(kept), "links": []}
+    assert message_reader.calls == []
+    assert agent_archive.calls == [("find_message", 456, 501)]
+
+
+async def test_a_message_the_archive_lacks_is_read_and_kept(api, agent_archive, message_reader):
+    _, client = api
+    message_reader.messages[(456, 777)] = _fetched(777, text="Старый регламент", attachments=[DOCUMENT])
+
+    response = await _get(client, 777)
+
+    assert response.status == 200
+    body = await response.json()
+    assert body["chat_id"] == 456
+    assert body["message"] == to_api(_stored(456, 777, text="Старый регламент", attachments=[DOCUMENT]))
+    assert body["links"] == [LINK]
+    assert message_reader.calls == [(456, 777)]
+    kept = agent_archive.of(777)
+    assert kept.text == "Старый регламент" and kept.attachments == [DOCUMENT]
+    assert agent_archive.calls == [("find_message", 456, 777), ("upsert", 456, 777)]
+
+    # The next ask is served from the archive: Telegram is not asked again, and the
+    # links are gone with it, as the archive keeps plain text.
+    again = await _get(client, 777)
+    assert again.status == 200
+    body = await again.json()
+    assert body["message"]["message_id"] == 777 and body["links"] == []
+    assert message_reader.calls == [(456, 777)]
+
+
+async def test_a_message_nobody_has_is_unavailable(api, agent_archive, message_reader):
+    _, client = api
+
+    response = await _get(client, 555)
+
+    await _refused(response, 404, "message_unavailable")
+    assert message_reader.calls == [(456, 555)]
+    assert agent_archive.records == {}
+
+
+async def test_a_message_is_refused_before_anything_is_read(api, agent_archive, message_reader):
+    _, client = api
+
+    no_token = await client.get(MESSAGE.format(501), params={"agent": "vasya", "chat_id": "456"})
+    assert no_token.status == 401
+    assert (await _get(client, 501, agent="nobody")).status == 403
+    missing_chat = await client.get(MESSAGE.format(501), params={"agent": "vasya"}, headers=AUTH)
+    assert missing_chat.status == 400
+    foreign = await _get(client, 501, chat_id=999)
+    await _refused(foreign, 403, "chat_forbidden")
+    for bad in ("abc", "0", "-5", "12x"):
+        response = await client.get(MESSAGE.format(bad), params={"agent": "vasya", "chat_id": "456"}, headers=AUTH)
+        await _refused(response, 400, "invalid_request")
+
+    assert message_reader.calls == []
+    assert agent_archive.calls == []
+
+
+async def test_telegram_reads_are_limited_per_agent_and_the_window_passes(api, message_reader):
+    service, client = api
+    service.fetch_limit = 2
+    service.fetch_window = 0.05
+
+    # A deleted id counts as well: Telegram was asked.
+    assert (await _get(client, 5)).status == 404
+    assert (await _get(client, 6)).status == 404
+    refused = await _get(client, 7)
+    assert refused.status == 429
+    body = await refused.json()
+    assert body["ok"] is False and body["error"] == "rate_limited" and 1 <= body["retry_after"] <= 3600
+    assert message_reader.calls == [(456, 5), (456, 6)]  # the refused ask never reached Telegram
+
+    # Another agent has a count of its own
+    assert (await _get(client, 5, agent="petr", chat_id=999)).status == 404
+    assert message_reader.calls[-1] == (999, 5)
+
+    # Once the window has passed, the reads fit again
+    await asyncio.sleep(0.1)
+    assert (await _get(client, 7)).status == 404
+
+
+async def test_a_flood_wait_of_telegram_is_passed_on(api, message_reader):
+    _, client = api
+    message_reader.fail = TelegramFloodWait(25)
+
+    response = await _get(client, 5)
+
+    assert response.status == 429
+    assert await response.json() == {"ok": False, "error": "rate_limited", "retry_after": 25}
+
+
+async def test_without_a_running_session_the_reader_is_unavailable(api, message_reader):
+    service, client = api
+    service.reader = None
+
+    await _refused(await _get(client, 5), 503, "reader_unavailable")
+
+    service.reader = message_reader
+    message_reader.fail = ReaderUnavailable("down")
+    await _refused(await _get(client, 5), 503, "reader_unavailable")
+
+    # Any other failure of the session is the JSON internal error, never a bare 500
+    message_reader.fail = RuntimeError("boom")
+    await _refused(await _get(client, 5), 500, "internal_error")
+
+
+async def test_a_failing_archive_does_not_fail_the_read(api, agent_archive, message_reader):
+    _, client = api
+    agent_archive.fail = RuntimeError("archive is down")
+    message_reader.messages[(456, 9)] = _fetched(9, text="Прочитано")
+
+    response = await _get(client, 9)
+
+    assert response.status == 200
+    assert (await response.json())["message"]["text"] == "Прочитано"
+    assert agent_archive.calls == [("find_message", 456, 9), ("upsert", 456, 9)]
 
 
 # === What the bot publishes lands in the archive ===

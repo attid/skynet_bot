@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from other.message_reader import author_type_from_mtproto, record_from_mtproto
 from scripts import agent_history_backfill as backfill
 from tests.conftest import MemoryAgentMessagesRepository
 
@@ -89,7 +90,7 @@ def test_record_of_a_message():
     edited = NOW - datetime.timedelta(hours=1)
     message = _message(77, days_ago=1, text="Ответ" + ZW, reply_to_message_id=5, edit_date=edited, media_group_id="9")
 
-    record = backfill.record_from(message, CHAT)
+    record = record_from_mtproto(message, CHAT)
 
     assert (record.chat_id, record.message_id) == (CHAT, 77)
     assert record.date == NOW - datetime.timedelta(days=1) and record.edited_at == edited
@@ -108,7 +109,7 @@ def test_record_of_a_caption_with_files():
     sticker = SimpleNamespace(file_id="st", file_unique_id="ust")
     message = _message(5, text=None, caption="Реестр", document=document, photo=[small, large], sticker=sticker)
 
-    record = backfill.record_from(message, CHAT)
+    record = record_from_mtproto(message, CHAT)
 
     assert record.text == "Реестр"
     assert record.attachments == [
@@ -126,12 +127,12 @@ def test_record_of_a_caption_with_files():
 
 
 def test_author_types():
-    assert backfill.author_type_of(_message(1, user=BOT)) == "bot"
+    assert author_type_from_mtproto(_message(1, user=BOT)) == "bot"
     channel = SimpleNamespace(id=-1001, type="channel")
-    assert backfill.author_type_of(_message(1, user=None, sender_chat=channel)) == "channel"
+    assert author_type_from_mtproto(_message(1, user=None, sender_chat=channel)) == "channel"
     group_itself = SimpleNamespace(id=CHAT, type="supergroup")
-    assert backfill.author_type_of(_message(1, user=None, sender_chat=group_itself)) == "anonymous"
-    record = backfill.record_from(_message(1, user=None, sender_chat=channel), CHAT)
+    assert author_type_from_mtproto(_message(1, user=None, sender_chat=group_itself)) == "anonymous"
+    record = record_from_mtproto(_message(1, user=None, sender_chat=channel), CHAT)
     assert record.sender_chat_id == -1001 and record.user_id is None
 
 
@@ -271,7 +272,7 @@ def test_a_naive_time_is_read_as_local_time_and_stored_in_utc():
     message.date = naive_local
     message.edit_date = naive_local
 
-    record = backfill.record_from(message, CHAT)
+    record = record_from_mtproto(message, CHAT)
 
     expected = naive_local.astimezone().astimezone(UTC)
     assert record.date == expected and record.edited_at == expected

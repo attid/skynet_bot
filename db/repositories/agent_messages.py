@@ -118,6 +118,12 @@ class AgentMessagesRepository(BaseRepository):
         result = await self.session.execute(statement)
         return bool(result.rowcount)
 
+    async def async_find_message(self, chat_id: int, message_id: int) -> AgentMessageRecord | None:
+        """One archived message by its key, the latest known version; ``None`` when the archive lacks it."""
+        statement = select(AgentMessage).where(AgentMessage.chat_id == chat_id, AgentMessage.message_id == message_id)
+        row = (await self.session.execute(statement)).scalars().first()
+        return self._record(row) if row is not None else None
+
     async def async_find_file(self, chat_id: int, file_id: str) -> AgentMessageRecord | None:
         """The earliest archived message of the chat that carries the file.
 

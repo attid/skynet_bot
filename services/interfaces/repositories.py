@@ -228,6 +228,10 @@ class IAgentMessagesRepository(Protocol):
         """Store a message only when it is not archived yet; True when it was stored."""
         ...
 
+    async def find_message(self, chat_id: int, message_id: int) -> Any:
+        """One archived message by its key, or ``None`` when the archive lacks it."""
+        ...
+
     async def find_file(self, chat_id: int, file_id: str) -> Any:
         """The earliest archived message of the chat that carries the file, or ``None``."""
         ...

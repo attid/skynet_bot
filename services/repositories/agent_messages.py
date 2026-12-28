@@ -21,6 +21,13 @@ class AgentMessagesRepositoryAdapter:
             await session.commit()
             return stored
 
+    async def find_message(self, chat_id, message_id):
+        """One archived message by its key, or ``None`` when the archive lacks it; nothing is written."""
+        from db.repositories import AgentMessagesRepository
+
+        async with self._async_session_pool() as session:
+            return await AgentMessagesRepository(session).async_find_message(chat_id, message_id)
+
     async def find_file(self, chat_id, file_id):
         """The earliest archived message of the chat that carries the file, or ``None``."""
         from db.repositories import AgentMessagesRepository
