@@ -60,15 +60,18 @@ def signature_text(name: str) -> str:
     return f"{name}:\n"
 
 
-def caption_html(caption: str, parse_mode: str | None, owner: str, signature: str | None = None) -> str:
+def caption_html(
+    caption: str, parse_mode: str | None, owner: str, signature: str | None = None, *, marker: bool = True
+) -> str:
     """The caption as it is sent: always HTML, so that the marker can follow the text.
 
     ``parse_mode`` ``"html"`` keeps the markup of the caption as is; anything else is
     escaped. Line breaks stay what they are: a caption has no ``<br>``. The signature
-    line, when given, goes first.
+    line, when given, goes first. ``marker`` false leaves the service character out:
+    a post in a channel carries none.
     """
     body = caption if parse_mode == "html" else html.escape(caption)
-    return (signature or "") + body + marker_html(owner)
+    return (signature or "") + body + (marker_html(owner) if marker else "")
 
 
 def strip_marker(text: str | None) -> str | None:

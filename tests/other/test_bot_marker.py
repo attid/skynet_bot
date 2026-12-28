@@ -216,3 +216,10 @@ def test_signature_line_and_caption_with_it():
         f"<b>Вася:</b>\nОтчёт{marker_html('vasya')}"
     )
     assert caption_html("<b>Да</b>", "html", "vasya") == f"<b>Да</b>{marker_html('vasya')}"  # no signature: as before
+
+
+def test_a_caption_of_a_channel_post_carries_no_marker():
+    from other.bot_marker import caption_html
+
+    assert caption_html("Отчёт", None, "vasya", marker=False) == "Отчёт"
+    assert caption_html("<b>Да</b>", "html", "vasya", "<b>Вася:</b>\n", marker=False) == "<b>Вася:</b>\n<b>Да</b>"

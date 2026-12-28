@@ -26,7 +26,8 @@ from services.agent_service import TEXT_LIMIT, AgentService
 from tests.conftest import AGENT_TOKEN
 from tests.fakes import FakeDatabaseService
 
-VASYA = Agent(name="Вася", owner="vasya", chat_ids=(456, 789), url="http://harness:8000")
+CHANNEL = -1003164895384
+VASYA = Agent(name="Вася", owner="vasya", chat_ids=(456, 789), channel_ids=(CHANNEL,), url="http://harness:8000")
 PETR = Agent(name="Пётр", owner="petr", chat_ids=(999,), url="http://harness:8000")
 AUTH = {"Authorization": f"Bearer {AGENT_TOKEN}"}
 MARKER = '<a href="https://skynet.eurmtl.me/a/vasya">\u200b</a>'
@@ -215,10 +216,16 @@ async def test_chats_lists_the_groups_of_the_agent_with_stored_titles(api, mock_
     response = await client.get("/agent/v1/chats", params={"agent": "vasya"}, headers=AUTH)
 
     assert response.status == 200
-    assert await response.json() == {"chats": [{"chat_id": 456, "title": "USDM"}, {"chat_id": 789, "title": None}]}
+    assert await response.json() == {
+        "chats": [
+            {"chat_id": 456, "title": "USDM", "kind": "group"},
+            {"chat_id": 789, "title": None, "kind": "group"},
+            {"chat_id": CHANNEL, "title": None, "kind": "channel"},
+        ]
+    }
 
     response = await client.get("/agent/v1/chats", params={"agent": "petr"}, headers=AUTH)
-    assert await response.json() == {"chats": [{"chat_id": 999, "title": None}]}
+    assert await response.json() == {"chats": [{"chat_id": 999, "title": None, "kind": "group"}]}
     # The titles come from the store; Telegram is not asked
     assert mock_telegram.get_requests() == []
 
@@ -1298,3 +1305,88 @@ async def test_an_unknown_route_stays_a_plain_404(api):
     response = await client.get("/agent/v1/nothing", headers=AUTH)
 
     assert response.status == 404
+
+
+# === Posts to a channel: no signature, no marker, no archive ===
+
+
+async def test_a_post_to_a_channel_carries_no_signature_and_no_marker(api, mock_telegram, agent_archive):
+    _, client = api
+
+    response = await client.post(
+        "/agent/v1/messages", json=_publication(chat_id=CHANNEL, reply_to_message_id=None), headers=AUTH
+    )
+
+    assert response.status == 200
+    (sent,) = _rich_requests(mock_telegram)
+    assert _html(sent) == "<b>Проверил</b>. 30 × 5 = 150."
+    assert "reply_parameters" not in sent
+    assert agent_archive.records == {}
+
+
+async def test_a_channel_post_with_a_reply_or_a_topic_is_refused(api, mock_telegram, memory_redis):
+    _, client = api
+
+    reply = await client.post("/agent/v1/messages", json=_publication(chat_id=CHANNEL), headers=AUTH)
+    assert await _refused(reply, 400, "invalid_request") == "reply_to_message_id must be null in a channel"
+    topic = await client.post(
+        "/agent/v1/messages", json=_publication(chat_id=CHANNEL, reply_to_message_id=None, thread_id=5), headers=AUTH
+    )
+    assert await _refused(topic, 400, "invalid_request") == "thread_id must be null in a channel"
+    upload = await _post_file(client, _upload(chat_id=CHANNEL, reply_to_message_id=9))
+    assert await _refused(upload, 400, "invalid_request") == "reply_to_message_id must be null in a channel"
+
+    assert mock_telegram.get_requests() == []
+    assert memory_redis.values == {}
+
+
+async def test_a_channel_that_refuses_a_rich_message_gets_the_text_as_html(api, mock_telegram):
+    _, client = api
+    mock_telegram.fail_next_call("sendRichMessage", "Bad Request: method is not available in channels")
+
+    response = await client.post(
+        "/agent/v1/messages", json=_publication(chat_id=CHANNEL, reply_to_message_id=None), headers=AUTH
+    )
+
+    assert response.status == 200
+    (sent,) = _sends(mock_telegram, "sendMessage")
+    assert sent["text"] == "<b>Проверил</b>. 30 × 5 = 150." and sent["parse_mode"] == "HTML"
+    assert "reply_parameters" not in sent
+
+
+async def test_a_rejected_channel_markup_falls_back_to_plain_text_without_a_signature(api, mock_telegram):
+    _, client = api
+    mock_telegram.fail_next_call("sendRichMessage", "Bad Request: can't parse entities: Unsupported start tag")
+
+    response = await client.post(
+        "/agent/v1/messages",
+        json=_publication(chat_id=CHANNEL, reply_to_message_id=None, text="Итог: <custom>150</custom>"),
+        headers=AUTH,
+    )
+
+    assert response.status == 200
+    first, second = _rich_requests(mock_telegram)
+    assert _html(second) == "Итог: 150"
+
+
+async def test_a_file_posted_to_a_channel_carries_a_bare_caption(api, mock_telegram):
+    _, client = api
+
+    full = await _post_file(client, _upload(chat_id=CHANNEL, caption="x" * 1024))
+    assert full.status == 200
+    (sent,) = _sends(mock_telegram, "sendDocument")
+    assert sent["caption"] == "x" * 1024 and "reply_parameters" not in sent
+
+    # In a group the same caption leaves no room for the signature line and the marker
+    too_long = await _post_file(client, _upload(chat_id=456, message_id="6" * 32, caption="x" * 1024))
+    assert too_long.status == 400
+
+
+async def test_a_channel_is_served_for_posts_only(api, agent_archive):
+    _, client = api
+    params = {"agent": "vasya", "chat_id": str(CHANNEL)}
+
+    assert (await client.get(HISTORY, params=params, headers=AUTH)).status == 403
+    assert (await client.get(FILES.format(file_id="x"), params=params, headers=AUTH)).status == 403
+    assert (await _get(client, 501, chat_id=CHANNEL)).status == 403
+    assert agent_archive.calls == []
