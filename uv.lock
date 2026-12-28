@@ -906,6 +906,46 @@ wheels = [
 ]
 
 [[package]]
+name = "kuricrypt"
+version = "0.1.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/c8/08/8447c19339a6f608d4fea646ff691521df4693d5005d974ce8ecc52606a1/kuricrypt-0.1.2.tar.gz", hash = "sha256:37ac2ae92ae98dfabe57bf3861591f1d428b6a8ad7b7a5e4635c0445c2fea643", size = 12337, upload-time = "2026-11-10T19:51:19.926Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/3c/7b/ecbda2d467cfb9b40784b29a0efee2cb631c1160d8aa2c110821f07c57e9/kuricrypt-0.1.2-cp312-cp312-macosx_10_12_x86_64.whl", hash = "sha256:6a2bfa8ed2de0eede23959d57a670eed338b9e3a34b7cc7791510bf457e0c02f", size = 238396, upload-time = "2026-11-10T19:50:44.105Z" },
+    { url = "https://files.pythonhosted.org/packages/7f/93/f104ea0cf54fc7785b60efd1a51d1e9857b7dc49f073ca9d7f41a320b428/kuricrypt-0.1.2-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:a23b26028947db91fc6d7f34873922d19647e0a1c44dc6d901136c3b9db436dd", size = 201980, upload-time = "2026-11-10T19:50:45.374Z" },
+    { url = "https://files.pythonhosted.org/packages/b5/fa/1c0f1731a7b4dad27b94d1faf01b641349bec555d7d60be6e567cc3617b2/kuricrypt-0.1.2-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:2fd25aa6898808ab213ce0baa7557c93d08d686cca9428fce5db5869df81b063", size = 235211, upload-time = "2026-11-10T19:50:46.724Z" },
+    { url = "https://files.pythonhosted.org/packages/50/50/0f276f58834e41bb527116a793d0cef2502f47f7e614fe5d7dab1bf4af68/kuricrypt-0.1.2-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:5fdcccf38798d81cc024c6e864c24954273755bd7070774db321a6642a7b30ff", size = 242913, upload-time = "2026-11-10T19:50:47.862Z" },
+    { url = "https://files.pythonhosted.org/packages/ea/03/934fa49ab63629dc87a3a5d65f0d3be3367d7026ead6a48df05c70974c14/kuricrypt-0.1.2-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:fb198a7a839642b46709cd2304ff7a952766037ce25c0a8b71cd3565faefd614", size = 305192, upload-time = "2026-11-10T19:50:48.994Z" },
+    { url = "https://files.pythonhosted.org/packages/18/37/c668deb227fc717d0a5e006085ef6cf322cb12dd833eede1fd500ac76cda/kuricrypt-0.1.2-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:316c0ccab29c56e8f10719b51be8e83cd0aca32734a0c0627783dcd0867b1d00", size = 326475, upload-time = "2026-11-10T19:50:50.064Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/03/1ba12be8be73b936713ab63ea3bc8b051dbb0198dba432ce9d8db8c334a9/kuricrypt-0.1.2-cp312-cp312-win_amd64.whl", hash = "sha256:83c3e6b634c9783df040eee6bc5bf44f164486fdef98f69b325d2fca4ebb2805", size = 138490, upload-time = "2026-11-10T19:50:51.306Z" },
+    { url = "https://files.pythonhosted.org/packages/2c/7e/3dc4bebcd12483eedfe38e0ee6e44f192c2d9a862b4a41884dee8d7ce8a7/kuricrypt-0.1.2-cp312-cp312-win_arm64.whl", hash = "sha256:be541db9ee278a1a7a9c1248a5f9e46a9c3df5299957d7b242ffa7d76fbc975f", size = 125964, upload-time = "2026-11-10T19:50:52.262Z" },
+    { url = "https://files.pythonhosted.org/packages/f0/1f/0f9a45648bc2dddc30fb6488387c8c7f93d71c4ee7eb31f8ccaf463fe308/kuricrypt-0.1.2-cp313-cp313-macosx_10_12_x86_64.whl", hash = "sha256:018049cc59dba9fd1cfb83c30cdd8c96642191741d862987fc33ccc29b59f2f2", size = 239973, upload-time = "2026-11-10T19:50:53.338Z" },
+    { url = "https://files.pythonhosted.org/packages/71/8a/8a31173a1fc6b49df641f60c3f98f748e229067060e6e3ac54c3cb83ae70/kuricrypt-0.1.2-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:335a355df7e2fd5ff15185fc425e256dc6f8e6c6bbe862fd7f5acea63ad42b07", size = 203313, upload-time = "2026-11-10T19:50:54.596Z" },
+    { url = "https://files.pythonhosted.org/packages/cf/24/9d0cbdf8816e3bea5a065251cabaa4da942e43a6fad9ec9bacc1ecf64352/kuricrypt-0.1.2-cp313-cp313-manylinux_2_28_aarch64.whl", hash = "sha256:d5b334afd09ba0446871273326edc0dd2bcb3586d5ee21ac8ce3ed47ff87721a", size = 236849, upload-time = "2026-11-10T19:50:55.661Z" },
+    { url = "https://files.pythonhosted.org/packages/1d/b0/16949fe29773d428688bf75adbecd6c0081586aefbb6fcd1a3500389bed2/kuricrypt-0.1.2-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:7a39739e31aafa780485adfe0a01691f797142af479caeafab70e68f056e9f18", size = 244303, upload-time = "2026-11-10T19:50:56.786Z" },
+    { url = "https://files.pythonhosted.org/packages/bf/51/0ed0ac8805b26d6e3ff5cb790e1486ad73972d6beb74523e73965ebf8a8f/kuricrypt-0.1.2-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:8eaa7d92559996d18f946b08b3b737f796d5350e6bdc424d1f1f5a6aaf907d8c", size = 306266, upload-time = "2026-11-10T19:50:57.821Z" },
+    { url = "https://files.pythonhosted.org/packages/3f/18/2b4d240d525a0d4a7fd89cbf8605b6f88f30465dcc900ca473b2998926d0/kuricrypt-0.1.2-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:9709b20264c25063548c6395ada11886b3da1bcc4dcbd12d5ee9f1a1d4d56b41", size = 327807, upload-time = "2026-11-10T19:50:58.86Z" },
+    { url = "https://files.pythonhosted.org/packages/09/c7/10528840062f650687ee78b0bbcdb06622aba0076775af805f53974be0d9/kuricrypt-0.1.2-cp313-cp313-win_amd64.whl", hash = "sha256:aaa74a8616a98b28f0055a7e03291d1582c05017cf6315417815777f0e3980e8", size = 139988, upload-time = "2026-11-10T19:50:59.976Z" },
+    { url = "https://files.pythonhosted.org/packages/2d/33/9f5a9f119dfcd8e9ced38db17dc9568af27b75aecf78d15f40a9252142a1/kuricrypt-0.1.2-cp313-cp313-win_arm64.whl", hash = "sha256:1c3a4d14f21c2ab0e864b777be49ad3e3b1b5f79024892160ca816c838176d7a", size = 126668, upload-time = "2026-11-10T19:51:00.997Z" },
+    { url = "https://files.pythonhosted.org/packages/32/49/b664e997ee3e36a60dcb54ba2f1c91853a2641cfaa407e9f1ca1ab9b5a2d/kuricrypt-0.1.2-cp314-cp314-macosx_10_12_x86_64.whl", hash = "sha256:6ae5fb9cb64dea8cebc1bef135aa87f629ec656fe3a430b9fef77ef16a7ce55d", size = 239326, upload-time = "2026-11-10T19:51:02.031Z" },
+    { url = "https://files.pythonhosted.org/packages/1f/67/905b84c16ebcbbd78c59581284099b343047cf395cca17928d63e8ba783a/kuricrypt-0.1.2-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:70948476a17812c67f0465c63994db67ff4a26fdf163551c79d078b2be31e067", size = 202374, upload-time = "2026-11-10T19:51:03.012Z" },
+    { url = "https://files.pythonhosted.org/packages/bd/d4/b5394b2f431786269362d01be576d37c7e273b881c0f4ece2d29abb27345/kuricrypt-0.1.2-cp314-cp314-manylinux_2_28_aarch64.whl", hash = "sha256:d0c089dbb80b4fc534eaaeac6410346b106a734118d72685e26e475e524401ed", size = 236009, upload-time = "2026-11-10T19:51:04.121Z" },
+    { url = "https://files.pythonhosted.org/packages/30/3f/e4a5c8026154d0ba6cd2cfb54fe8a006e67000980e254d614fef467ba738/kuricrypt-0.1.2-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:48fe3f50136201b67b6eb633480ea38100b00afb12dccfb4ae31a33006083429", size = 243717, upload-time = "2026-11-10T19:51:05.272Z" },
+    { url = "https://files.pythonhosted.org/packages/fc/86/53e95cb127b9ec7a9a4fdbd852da95748122505e0067d98a6131aefbfa00/kuricrypt-0.1.2-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:615033a4891431c472ef0f8afde4e01cdafbd3968199ec5df49aee7d2c709d7d", size = 305595, upload-time = "2026-11-10T19:51:06.438Z" },
+    { url = "https://files.pythonhosted.org/packages/42/69/1d911bafac92581344064f85b49ee22e2affd430456f937a6280e50e5b72/kuricrypt-0.1.2-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:570de153e3310f993645c40ed231799c0fadbcb88df6c50673854947fdcf0efb", size = 327316, upload-time = "2026-11-10T19:51:07.559Z" },
+    { url = "https://files.pythonhosted.org/packages/8a/c4/2889a0d4c586b178d3cf18f4f07e482e2cac1a9f241ed78af05b32c0b4d5/kuricrypt-0.1.2-cp314-cp314-win_amd64.whl", hash = "sha256:d8b0f3a9dd31c7b69ae05962340a0cba14faa4bdeb412aff2a4af4c1f59b5659", size = 139028, upload-time = "2026-11-10T19:51:08.643Z" },
+    { url = "https://files.pythonhosted.org/packages/1d/d0/f6f0371a0bec52e4905f32dd37b62e1dff7279a580f431326ce91a35cbc1/kuricrypt-0.1.2-cp314-cp314-win_arm64.whl", hash = "sha256:820ad70efaf198b0f9ea256e161ddb2463661767fe1bbd8f64c9239002dfff3a", size = 125885, upload-time = "2026-11-10T19:51:09.611Z" },
+    { url = "https://files.pythonhosted.org/packages/2c/94/79b85be4a2acbe956950f869c8fb6e3889a5ad8ed63bf901dddf0c866f3e/kuricrypt-0.1.2-cp315-cp315-macosx_10_12_x86_64.whl", hash = "sha256:5144c45eba35ad6c44156164dbcbd431489ba21fa778a55176a100d5cdd0596e", size = 239493, upload-time = "2026-11-10T19:51:10.921Z" },
+    { url = "https://files.pythonhosted.org/packages/3e/33/41679db0fce19851ebe60adbb94673a73957d3de16392b55c4bc55aec673/kuricrypt-0.1.2-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:12632522bdbc6dfb5d676e6aa4e655d4a2f265b011ef43d22c2ec57064e18f81", size = 202615, upload-time = "2026-11-10T19:51:11.989Z" },
+    { url = "https://files.pythonhosted.org/packages/88/dc/bd85b9927cffdf223a48991004c13b030d814f9845767bbc920f83b80255/kuricrypt-0.1.2-cp315-cp315-manylinux_2_28_aarch64.whl", hash = "sha256:fa2d556f2b04a0aa6b489c8352bc013f3f0327d411fc1864505626c265c7d17e", size = 236202, upload-time = "2026-11-10T19:51:13.302Z" },
+    { url = "https://files.pythonhosted.org/packages/b7/ee/5afd03e70d58e997cb3a2434e7a4f4525239748fb1ff934501eddf241cda/kuricrypt-0.1.2-cp315-cp315-manylinux_2_28_x86_64.whl", hash = "sha256:357eae7fc8e32b3c71c53a0d3d17a813be4b77a4048a0417346427aefd961582", size = 243927, upload-time = "2026-11-10T19:51:14.332Z" },
+    { url = "https://files.pythonhosted.org/packages/03/38/dc1543f812ec20acf2eef61a2663c6947094f7d2269fb658a5c4ed346fde/kuricrypt-0.1.2-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:8d437ff77397735e477d4b1e711f753a09b4163a6495a4ad12aa44c741f48f0b", size = 305787, upload-time = "2026-11-10T19:51:15.4Z" },
+    { url = "https://files.pythonhosted.org/packages/e4/1b/34300e78cbe79c937a210652c40dcc49dbe04b82adbb2ad267ad121fe1f3/kuricrypt-0.1.2-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:c2f8b92f4b779caf2263b8386b990df6e8b4487c18f0da8f530a6d42b1df13c9", size = 327534, upload-time = "2026-11-10T19:51:16.724Z" },
+    { url = "https://files.pythonhosted.org/packages/0a/98/fb9beb8a6a4b738dbe5c3aef1248498993ec3f062a48ff9aeccd6d9c1d30/kuricrypt-0.1.2-cp315-cp315-win_amd64.whl", hash = "sha256:45ed15afb9d48a450389af6898c4fa957968ebcd2aa083af28cb5f01bc96b639", size = 139090, upload-time = "2026-11-10T19:51:17.916Z" },
+    { url = "https://files.pythonhosted.org/packages/c8/26/76528b788314e579c8d543c513b2c1dd6f7684a56b234b758c1042ef41bd/kuricrypt-0.1.2-cp315-cp315-win_arm64.whl", hash = "sha256:4f9c0f0abba370ea56034e51c7473eb71f885eb0db76223bae33ac6cde2efcb3", size = 125948, upload-time = "2026-11-10T19:51:18.979Z" },
+]
+
+[[package]]
 name = "kurigram"
 version = "2.2.28"
 source = { registry = "https://pypi.org/simple" }
@@ -1976,6 +2016,7 @@ dependencies = [
     { name = "gspread" },
     { name = "gspread-asyncio" },
     { name = "httpx" },
+    { name = "kuricrypt" },
     { name = "kurigram" },
     { name = "loguru" },
     { name = "numpy" },
@@ -1992,7 +2033,6 @@ dependencies = [
     { name = "sentry-sdk" },
     { name = "sqlalchemy" },
     { name = "stellar-sdk", extra = ["aiohttp"] },
-    { name = "tgcrypto" },
     { name = "tiktoken" },
     { name = "uvloop" },
 ]
@@ -2019,6 +2059,7 @@ requires-dist = [
     { name = "gspread", specifier = ">=5.7.0" },
     { name = "gspread-asyncio", specifier = ">=1.8.0" },
     { name = "httpx", specifier = ">=0.28.0" },
+    { name = "kuricrypt", specifier = ">=0.1.2" },
     { name = "kurigram", specifier = ">=2.2.0" },
     { name = "loguru", specifier = ">=0.7.0" },
     { name = "numpy", specifier = ">=2.4.1" },
@@ -2035,7 +2076,6 @@ requires-dist = [
     { name = "sentry-sdk", specifier = ">=1.45.0" },
     { name = "sqlalchemy", specifier = ">=2.0.28" },
     { name = "stellar-sdk", extras = ["aiohttp"], specifier = ">=11.1.0" },
-    { name = "tgcrypto", specifier = ">=1.2.5" },
     { name = "tiktoken", specifier = ">=0.12.0" },
     { name = "uvloop", specifier = ">=0.21.0" },
 ]
@@ -2134,12 +2174,6 @@ sdist = { url = "https://files.pythonhosted.org/packages/85/ad/430fb60d90e1d112a
 wheels = [
     { url = "https://files.pythonhosted.org/packages/81/69/297302c5f5f59c862faa31e6cb9a4cd74721cd1e052b38e464c5b402df8b/StrEnum-0.4.15-py3-none-any.whl", hash = "sha256:a30cda4af7cc6b5bf52c8055bc4bf4b2b6b14a93b574626da33df53cf7740659", size = 8851, upload-time = "2023-06-29T22:02:56.947Z" },
 ]
-
-[[package]]
-name = "tgcrypto"
-version = "1.2.5"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/33/59/7cf5ced989e3139a791d5452d58cb8994de589576b80f9267ba76d794f6c/TgCrypto-1.2.5.tar.gz", hash = "sha256:9bc2cac6fb9a12ef5b08f3dd500174fe374d89b660cce981f57e3138559cb682", size = 37280, upload-time = "2022-11-11T19:55:11.436Z" }
 
 [[package]]
 name = "tiktoken"
