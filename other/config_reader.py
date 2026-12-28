@@ -71,6 +71,8 @@ class Settings(BaseSettings):
     # External agents (Harness): the shared Bearer token and the inbound API port
     agents_auth_token: SecretStr | None = None
     agent_webhook_port: int = 8082
+    # Harness base url, one for all the agents; the agents themselves live in Grist
+    agents_url: str = "http://skynet_agents:8090"
 
     model_config = SettingsConfigDict(
         env_file=dotenv_path,

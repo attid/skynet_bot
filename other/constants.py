@@ -118,23 +118,8 @@ class Agent:
     chat_ids: tuple[int, ...]
     # Harness base url; several agents may share one.
     url: str
-
-
-AGENTS: tuple[Agent, ...] = (
-    Agent(
-        name="Ася",
-        owner="asya",
-        chat_ids=(
-            MTLChats.MTLASec,
-            MTLChats.TestGroup,
-        ),
-        url="http://skynet_agents:8090",
-    ),
-    Agent(name="Вася", owner="vasya", chat_ids=(MTLChats.TestGroup,), url="http://skynet_agents:8090"),
-    Agent(
-        name="Лета", owner="leta", chat_ids=(MTLChats.USDMMGroup, MTLChats.TestGroup), url="http://skynet_agents:8090"
-    ),
-)
+    # Channels where it may publish on its own; a post there carries no signature and no marker.
+    channel_ids: tuple[int, ...] = ()
 
 
 def validate_agents(agents: tuple[Agent, ...]) -> None:
@@ -153,6 +138,9 @@ def validate_agents(agents: tuple[Agent, ...]) -> None:
             raise ValueError(f"agent {owner!r} needs a name, chat ids and a url")
         if any(name.startswith(reserved) or reserved.startswith(name) for reserved in SKYNET_NAMES):
             raise ValueError(f"agent name {agent.name!r} clashes with a Skynet name")
+        both = set(agent.chat_ids) & set(agent.channel_ids)
+        if both:
+            raise ValueError(f"agent {owner!r} lists a chat as both a group and a channel: {sorted(both)}")
         for chat_id in agent.chat_ids:
             names = names_by_chat.setdefault(chat_id, set())
             if name in names:
@@ -160,4 +148,4 @@ def validate_agents(agents: tuple[Agent, ...]) -> None:
             names.add(name)
 
 
-validate_agents(AGENTS)
+#: Where the list of agents comes from: ``services.agent_registry`` reads it from Grist.

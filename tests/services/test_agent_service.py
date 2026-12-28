@@ -14,13 +14,13 @@ from pydantic import SecretStr
 from aiohttp.test_utils import TestClient, TestServer
 from aiogram import types
 
-from other import constants
 from other.config_reader import config
 from other.constants import Agent
 from other.message_reader import FetchedMessage, ReaderUnavailable, TelegramFloodWait
 from other.talk_context import TalkContext
 from db.repositories import AgentMessageRecord
 from services.agent_history_service import AgentHistoryService, to_api
+from services.agent_registry import AgentRegistry
 from services.agent_file_service import FILE_LIMIT_BYTES, AgentFileService
 from services.agent_service import TEXT_LIMIT, AgentService
 from tests.conftest import AGENT_TOKEN
@@ -33,14 +33,14 @@ MARKER = '<a href="https://skynet.eurmtl.me/a/vasya">\u200b</a>'
 
 
 @pytest.fixture
-def agents(monkeypatch):
-    """Two agents behind one Harness url and one token."""
-    monkeypatch.setattr(constants, "AGENTS", (VASYA, PETR))
+def registry():
+    """Two agents behind one Harness url and one token, as the list in force."""
+    return AgentRegistry.fixed((VASYA, PETR))
 
 
 @pytest.fixture
-async def api(router_bot, memory_redis, agent_token, agents, agent_archive, message_reader):
-    history = AgentHistoryService(agent_archive)
+async def api(router_bot, memory_redis, agent_token, registry, agent_archive, message_reader):
+    history = AgentHistoryService(agent_archive, registry)
     service = AgentService(
         router_bot,
         memory_redis,
@@ -48,6 +48,7 @@ async def api(router_bot, memory_redis, agent_token, agents, agent_archive, mess
         history,
         AgentFileService(router_bot, history),
         message_reader,
+        registry,
     )
     client = TestClient(TestServer(service.build_app()))
     await client.start_server()

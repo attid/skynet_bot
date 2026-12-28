@@ -34,6 +34,7 @@ from other.message_reader import (
 )
 from other.pyro_tools import get_pyro_app
 from services.agent_history_service import AgentHistoryService, HistoryFilter
+from services.agent_registry import AgentRegistry
 from services.repositories.agent_messages import AgentMessagesRepositoryAdapter
 from db.session import AsyncSessionPool
 
@@ -223,9 +224,21 @@ async def _anchor(repository: Any, chat_id: int, now: datetime) -> int:
     return max((record.message_id for record in page.messages), default=1)
 
 
-async def run(args: argparse.Namespace, *, client_factory: Any = get_pyro_app, repository: Any = None) -> int:
-    """The whole run; returns the exit code."""
-    if args.chat not in AgentHistoryService.archived_chats():
+async def run(
+    args: argparse.Namespace, *, client_factory: Any = get_pyro_app, repository: Any = None, registry: Any = None
+) -> int:
+    """The whole run; returns the exit code.
+
+    The agents in force are read from Grist, unless a ``registry`` is given: the chat
+    has to be served by one of them, or its archive would never be read.
+    """
+    if registry is None:
+        registry = AgentRegistry()
+        loaded = await registry.reload()
+        if not loaded.ok:
+            logger.error("the agents are not read from Grist: {}", loaded.error)
+            return 2
+    if args.chat not in registry.archived_chats():
         logger.error("chat {} is served by no agent: the archive would never be read", args.chat)
         return 2
     now = datetime.now(timezone.utc)

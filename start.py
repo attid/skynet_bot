@@ -1,5 +1,6 @@
 # Standard library imports
 import asyncio
+import html
 import importlib
 import os
 from alembic import command
@@ -13,7 +14,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.fsm.storage.redis import RedisStorage
 from aiogram.types import (
     BotCommand,
@@ -40,6 +41,7 @@ from middlewares.user_resolver import UserResolverMiddleware
 from other.config_reader import config
 from other.constants import MTLChats
 from other.pyro_tools import pyro_start
+from services.agent_registry import START_ATTEMPTS, START_PAUSE_SECONDS, AgentRegistry, load_with_retries
 from services.command_registry_service import get_pending_commands
 from services.health_server import start_health_server
 from services.message_thread_cache import RedisMessageThreadCacheService
@@ -160,6 +162,31 @@ async def set_commands(bot):
     await bot.set_my_commands(commands=commands_private, scope=BotCommandScopeAllPrivateChats())
     await bot.set_my_commands(commands=commands_admin, scope=BotCommandScopeChat(chat_id=84131737))
     # await bot.set_my_commands(commands=commands_treasury, scope=BotCommandScopeChat(chat_id=-1001169382324))
+
+
+async def load_agents(
+    bot: Bot, registry: AgentRegistry | None, *, attempts: int = START_ATTEMPTS, pause: float = START_PAUSE_SECONDS
+) -> None:
+    """Read the agents from Grist; a background task of the start, so nobody waits for it.
+
+    Until the table is read the registry is empty and the agents stay silent. An
+    unreachable Grist is tried again a few times; a table that is rejected as it stands
+    is not, it needs a person. Whatever fails is told to the owner in private: the
+    agents stay silent until ``/reload`` after the fix. Tests shorten the pauses.
+    """
+    if registry is None:
+        return
+    result, attempt = await load_with_retries(registry, attempts=attempts, pause=pause)
+    if not result.ok:
+        logger.error("agents are not loaded, {} attempt(s): {}", attempt, result.error)
+        with suppress(TelegramAPIError):
+            await bot.send_message(
+                chat_id=MTLChats.ITolstov,
+                text=html.escape(
+                    f"Агенты не прочитаны из Grist ({attempt} попыток): {result.error}. "
+                    "Агенты не отвечают, пока таблица не исправлена и не выполнен /reload."
+                ),
+            )
 
 
 async def on_startup(bot: Bot, dispatcher: Dispatcher):
@@ -306,6 +333,11 @@ async def main():
     app_context_module.app_context = app_context_middleware.app_context
 
     global_tasks.append(asyncio.create_task(load_globals(AsyncSessionPool, bot, app_context_middleware.app_context)))
+
+    # The agents in force: the archive and the API are built on the registry right away,
+    # while Grist is read in the background, so a slow Grist holds no start up
+    app_context_middleware.app_context.init_agent_registry()
+    global_tasks.append(asyncio.create_task(load_agents(bot, app_context_middleware.app_context.agent_registry)))
 
     # The archive of the agent groups: every message of those groups is kept
     # before any handler runs, whether or not Harness is reachable

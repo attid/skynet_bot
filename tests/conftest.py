@@ -898,25 +898,26 @@ async def router_app_context(
     Also patches the global app_context singleton so filters can use test services.
     One agent «Вася» is bound to group 456 and served by mock_agent.
     """
-    from other import constants as constants_module
     from other.config_reader import config as app_config
+    from other.constants import Agent
     from services.agent_file_service import AgentFileService
     from services.agent_history_service import AgentHistoryService
+    from services.agent_registry import AgentRegistry
     from services.agent_service import AgentService
 
     original_horizon_url = app_config.horizon_url
     app_config.horizon_url = horizon_server_config["url"]
 
-    original_agents = constants_module.AGENTS
-    constants_module.AGENTS = (
-        constants_module.Agent(name="Вася", owner="vasya", chat_ids=(456,), url=agent_server_config["url"]),
+    registry = AgentRegistry.fixed(
+        (Agent(name="Вася", owner="vasya", chat_ids=(456,), url=agent_server_config["url"]),)
     )
 
     test_ctx = TestAppContext(bot=router_bot, dispatcher=Dispatcher(storage=MemoryStorage()))
-    test_ctx.agent_history_service = AgentHistoryService(agent_archive)
+    test_ctx.agent_registry = registry
+    test_ctx.agent_history_service = AgentHistoryService(agent_archive, registry)
     history = test_ctx.agent_history_service
     test_ctx.agent_service = AgentService(
-        router_bot, memory_redis, test_ctx.db_service, history, AgentFileService(router_bot, history)
+        router_bot, memory_redis, test_ctx.db_service, history, AgentFileService(router_bot, history), None, registry
     )
 
     # Patch the global app_context singleton so filters (like ChatInOption) use test services
@@ -930,7 +931,6 @@ async def router_app_context(
     yield test_ctx
 
     app_config.horizon_url = original_horizon_url
-    constants_module.AGENTS = original_agents
 
     # Restore the original singletons
     app_context_module.app_context = original_singleton

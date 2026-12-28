@@ -3,7 +3,8 @@
 Contract: ``docs/contracts/skynet-agent-api.md``. Skynet only hands the text to Harness
 and shows that the task was taken; the answer arrives later through the agent API and
 is published by ``services/agent_service.py``. Loaded before ``talk_handlers`` so that
-an explicit name wins over the reply marker in both directions.
+an explicit name wins over the reply marker in both directions. The agents in force are
+``app_context.agent_registry`` (Grist, read at start and by ``/reload``).
 """
 
 import html
@@ -17,7 +18,6 @@ from aiogram.filters import Filter
 from aiogram.types import Message, ReactionTypeEmoji
 from loguru import logger
 
-from other import constants
 from other.aiogram_tools import ReplyToBot
 from other.bot_marker import owner_of, skynet_addressed, split_address
 from other.constants import Agent
@@ -32,9 +32,22 @@ ACCEPTED_REACTION = "👀"
 UNAVAILABLE_TEXT = "{} сейчас недоступен"
 
 
-def agent_by_address(text: str | None, chat_id: int) -> tuple[Agent | None, str | None]:
+def registry_of(app_context: AppContext | None) -> Any:
+    """The agents in force, or ``None`` where there is nobody to serve: the routing then stays silent.
+
+    Filters run before the middlewares that inject ``app_context`` into a handler's
+    data, so a filter falls back to the process-wide context, as ``ChatInOption`` does.
+    """
+    if app_context is None:
+        from services.app_context import app_context as singleton
+
+        app_context = cast(AppContext | None, singleton)
+    return getattr(app_context, "agent_registry", None)
+
+
+def agent_by_address(text: str | None, chat_id: int, registry: Any) -> tuple[Agent | None, str | None]:
     """The agent named at the start of the text in this chat, with the task text."""
-    for agent in constants.AGENTS:
+    for agent in registry.agents() if registry is not None else ():
         if chat_id not in agent.chat_ids:
             continue
         task_text = split_address(text, agent.name)
@@ -43,8 +56,8 @@ def agent_by_address(text: str | None, chat_id: int) -> tuple[Agent | None, str 
     return None, None
 
 
-def agent_by_owner(owner: str | None) -> Agent | None:
-    return next((agent for agent in constants.AGENTS if agent.owner == owner), None)
+def agent_by_owner(owner: str | None, registry: Any) -> Agent | None:
+    return registry.by_owner(owner) if registry is not None else None
 
 
 def _text_of(message: Message) -> str:
@@ -59,8 +72,8 @@ class AgentAddress(Filter):
     in a foreign group the name starts nothing and the usual routing takes over.
     """
 
-    async def __call__(self, message: Message) -> bool | dict[str, Any]:
-        agent, task_text = agent_by_address(_text_of(message), message.chat.id)
+    async def __call__(self, message: Message, app_context: AppContext | None = None) -> bool | dict[str, Any]:
+        agent, task_text = agent_by_address(_text_of(message), message.chat.id, registry_of(app_context))
         if agent is None:
             return False
         return {"agent": agent, "task_text": task_text}
@@ -74,13 +87,15 @@ class AgentReply(Filter):
     A file sent in reply with no text at all is a task too, as long as there is a file.
     """
 
-    async def __call__(self, message: Message, bot: Bot) -> bool | dict[str, Any]:
+    async def __call__(
+        self, message: Message, bot: Bot, app_context: AppContext | None = None
+    ) -> bool | dict[str, Any]:
         text = _text_of(message)
         if text and skynet_addressed(text):
             return False
         if not await ReplyToBot()(message, bot):
             return False
-        agent = agent_by_owner(owner_of(message.reply_to_message))
+        agent = agent_by_owner(owner_of(message.reply_to_message), registry_of(app_context))
         if agent is None or message.chat.id not in agent.chat_ids:
             return False
         if not text and not attachments_of(message):

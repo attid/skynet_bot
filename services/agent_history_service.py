@@ -3,7 +3,8 @@
 Contract: ``docs/contracts/skynet-agent-api.md`` (stage 2). One record per message of
 a group served by an agent: what the members send, the edits, and the dialogue
 messages the bot itself publishes there. The archive does not depend on Harness
-being up and never blocks the bot: a failed write is logged without the text.
+being up and never blocks the bot: a failed write is logged without the text. The
+chats to archive are the groups of the agents in force (``services/agent_registry.py``).
 """
 
 import asyncio
@@ -28,7 +29,6 @@ from db.repositories import (
     AgentMessageQuery,
     AgentMessageRecord,
 )
-from other import constants
 from other.bot_marker import strip_marker
 
 #: How long a single archive write may take before it is given up.
@@ -266,15 +266,16 @@ def to_api(record: AgentMessageRecord) -> dict[str, Any]:
 
 
 class AgentHistoryService:
-    """Writes the archive and reads pages out of it."""
+    """Writes the archive and reads pages out of it. Which chats are archived follows the agents in force."""
 
-    def __init__(self, repository: Any) -> None:
+    def __init__(self, repository: Any, registry: Any = None) -> None:
         self.repository = repository
+        #: ``services.agent_registry.AgentRegistry``; without one no chat is archived.
+        self.registry = registry
 
-    @staticmethod
-    def archived_chats() -> frozenset[int]:
+    def archived_chats(self) -> frozenset[int]:
         """The groups served by agents: one archive per chat, however many agents it has."""
-        return frozenset(chat_id for agent in constants.AGENTS for chat_id in agent.chat_ids)
+        return self.registry.archived_chats() if self.registry is not None else frozenset()
 
     def is_archived(self, chat_id: int) -> bool:
         return chat_id in self.archived_chats()

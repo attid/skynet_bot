@@ -12,10 +12,10 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import CallbackQuery, Chat, Message, Sticker, Update, User
 
 from middlewares.agent_history import AgentHistoryMiddleware
-from other import constants
 from other.constants import Agent
 from routers.agents import router as agents_router
 from services.agent_history_service import AgentHistoryService
+from services.agent_registry import AgentRegistry
 from tests.conftest import MemoryAgentMessagesRepository
 
 CHAT = 456
@@ -24,12 +24,10 @@ T0 = datetime.datetime(2026, 12, 26, 12, 0, 0, tzinfo=UTC)
 IVAN = User(id=123, is_bot=False, first_name="Иван", username="ivan")
 
 
-@pytest.fixture(autouse=True)
-def one_agent_group(monkeypatch):
+@pytest.fixture
+def registry():
     """«Вася» serves group 456: that is what makes the group an archived one."""
-    monkeypatch.setattr(
-        constants, "AGENTS", (Agent(name="Вася", owner="vasya", chat_ids=(CHAT,), url="http://harness:8000"),)
-    )
+    return AgentRegistry.fixed((Agent(name="Вася", owner="vasya", chat_ids=(CHAT,), url="http://harness:8000"),))
 
 
 @pytest.fixture
@@ -38,8 +36,8 @@ def archive():
 
 
 @pytest.fixture
-def history(archive):
-    return AgentHistoryService(archive)
+def history(archive, registry):
+    return AgentHistoryService(archive, registry)
 
 
 def _dispatcher(history, handler=None, event="message"):

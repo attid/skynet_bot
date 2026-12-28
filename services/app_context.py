@@ -33,6 +33,7 @@ from other.message_reader import session_reader
 from services.agent_file_service import AgentFileService
 from services.agent_service import AgentService
 from services.agent_history_service import AgentHistoryService
+from services.agent_registry import AgentRegistry
 from services.repositories.agent_messages import AgentMessagesRepositoryAdapter
 
 
@@ -72,6 +73,7 @@ class AppContext:
     trigger_service: TriggerService
     agent_service: AgentService | None
     agent_history_service: AgentHistoryService | None
+    agent_registry: AgentRegistry | None
 
     def __init__(self):
         self.grist_service = cast(GristService, None)
@@ -107,6 +109,7 @@ class AppContext:
         self.trigger_service = cast(TriggerService, None)
         self.agent_service = None
         self.agent_history_service = None
+        self.agent_registry = None
 
     def check_user(self, user_id: int):
         """Check user status for antispam. Uses spam_status_service cache."""
@@ -165,9 +168,21 @@ class AppContext:
         if config.notifier_url:
             self.stellar_notification_service = StellarNotificationService(bot, session_pool)
 
+    def init_agent_registry(self):
+        """Initialize the agents in force: read from Grist at start and by /reload.
+
+        Called from start.py before the archive and the agent API: both follow the list.
+        """
+        self.agent_registry = AgentRegistry()
+
     def init_agent_history_service(self, session_pool):
-        """Initialize the archive of the agent groups; it does not depend on Harness."""
-        self.agent_history_service = AgentHistoryService(AgentMessagesRepositoryAdapter(session_pool))
+        """Initialize the archive of the agent groups; it does not depend on Harness.
+
+        The archived chats are the groups of the agents in force.
+        """
+        self.agent_history_service = AgentHistoryService(
+            AgentMessagesRepositoryAdapter(session_pool), self.agent_registry
+        )
 
     def init_agent_service(self, bot, redis):
         """Initialize the agent service; Redis keeps the delivery keys for a day.
@@ -176,7 +191,7 @@ class AppContext:
         """
         files = AgentFileService(bot, self.agent_history_service) if self.agent_history_service is not None else None
         self.agent_service = AgentService(
-            bot, redis, self.db_service, self.agent_history_service, files, session_reader
+            bot, redis, self.db_service, self.agent_history_service, files, session_reader, self.agent_registry
         )
 
 

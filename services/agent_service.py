@@ -29,7 +29,6 @@ from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.types import BufferedInputFile, InputRichMessage, Message, ReplyParameters
 from loguru import logger
 
-from other import constants
 from other.bot_marker import CAPTION_LIMIT, caption_html, marker_html, signature_html, signature_text
 from other.config_reader import config
 from other.constants import Agent
@@ -165,12 +164,6 @@ def _query_int(value: Any, name: str) -> int:
     raise _Invalid(f"{name} must be an integer")
 
 
-def _find_agent(name: Any) -> Agent | None:
-    if not isinstance(name, str):
-        return None
-    return next((agent for agent in constants.AGENTS if agent.owner == name), None)
-
-
 def _author(message: Message) -> dict[str, Any]:
     """Who wrote the message; a channel or anonymous sender carries no user id."""
     user = message.from_user
@@ -208,6 +201,7 @@ class AgentService:
         history: AgentHistoryService | None = None,
         files: AgentFileService | None = None,
         reader: MessageReader | None = None,
+        registry: Any = None,
     ) -> None:
         self.bot = bot
         self.redis = redis
@@ -218,6 +212,8 @@ class AgentService:
         self.files = files
         #: Reads a message the archive does not hold, through the bot's MTProto session.
         self.reader = reader
+        #: The agents in force (``services.agent_registry.AgentRegistry``); without one nobody is served.
+        self.registry = registry
         #: Telegram reads per agent inside ``fetch_window`` seconds; in memory only, so a
         #: restart clears them. Tests shorten both.
         self.fetch_limit = FETCH_LIMIT_PER_HOUR
@@ -364,11 +360,15 @@ class AgentService:
         token = self.token
         return bool(token) and request.headers.get("Authorization") == f"Bearer {token}"
 
+    def _agent(self, name: Any) -> Agent | None:
+        """The agent the request names, among those in force."""
+        return self.registry.by_owner(name) if self.registry is not None else None
+
     async def handle_chats(self, request: web.Request) -> web.Response:
         """``GET /agent/v1/chats``: the groups the agent is allowed to work with."""
         if not self._check_token(request):
             return _error(401, "unauthorized")
-        agent = _find_agent(request.query.get("agent"))
+        agent = self._agent(request.query.get("agent"))
         if agent is None:
             return _error(403, "agent_forbidden")
         chats = [{"chat_id": chat_id, "title": await self._stored_title(chat_id)} for chat_id in agent.chat_ids]
@@ -393,7 +393,7 @@ class AgentService:
         """
         if not self._check_token(request):
             return _error(401, "unauthorized")
-        agent = _find_agent(request.query.get("agent"))
+        agent = self._agent(request.query.get("agent"))
         if agent is None:
             return _error(403, "agent_forbidden")
         try:
@@ -429,7 +429,7 @@ class AgentService:
         """
         if not self._check_token(request):
             return _error(401, "unauthorized")
-        agent = _find_agent(request.query.get("agent"))
+        agent = self._agent(request.query.get("agent"))
         if agent is None:
             return _error(403, "agent_forbidden")
         try:
@@ -497,7 +497,7 @@ class AgentService:
         """
         if not self._check_token(request):
             return _error(401, "unauthorized")
-        agent = _find_agent(request.query.get("agent"))
+        agent = self._agent(request.query.get("agent"))
         if agent is None:
             return _error(403, "agent_forbidden")
         try:
@@ -533,7 +533,7 @@ class AgentService:
             return _error(400, "invalid_request", "body is not JSON")
         if not isinstance(body, dict):
             return _error(400, "invalid_request", "body must be a JSON object")
-        agent = _find_agent(body.get("agent"))
+        agent = self._agent(body.get("agent"))
         if agent is None:
             return _error(403, "agent_forbidden")
         chat_id = body.get("chat_id")
@@ -582,7 +582,7 @@ class AgentService:
             return _error(400, "invalid_request", "metadata is not JSON")
         if not isinstance(body, dict):
             return _error(400, "invalid_request", "metadata must be a JSON object")
-        agent = _find_agent(body.get("agent"))
+        agent = self._agent(body.get("agent"))
         if agent is None:
             return _error(403, "agent_forbidden")
         chat_id = body.get("chat_id")

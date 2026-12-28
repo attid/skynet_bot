@@ -8,7 +8,6 @@ import datetime
 import pytest
 from aiogram import types
 
-from other import constants
 from other.constants import Agent
 from services.agent_file_service import (
     FILE_FORBIDDEN,
@@ -19,6 +18,7 @@ from services.agent_file_service import (
     file_name_of,
 )
 from services.agent_history_service import AgentHistoryService
+from services.agent_registry import AgentRegistry
 from tests.conftest import MemoryAgentMessagesRepository
 
 CHAT = 456
@@ -27,12 +27,10 @@ T0 = datetime.datetime(2026, 12, 26, 12, 0, 0, tzinfo=UTC)
 MARKER = "\u200b"
 
 
-@pytest.fixture(autouse=True)
-def one_agent_group(monkeypatch):
+@pytest.fixture
+def registry():
     """«Вася» serves group 456: only such groups register files."""
-    monkeypatch.setattr(
-        constants, "AGENTS", (Agent(name="Вася", owner="vasya", chat_ids=(CHAT,), url="http://harness:8000"),)
-    )
+    return AgentRegistry.fixed((Agent(name="Вася", owner="vasya", chat_ids=(CHAT,), url="http://harness:8000"),))
 
 
 @pytest.fixture
@@ -41,8 +39,8 @@ def archive():
 
 
 @pytest.fixture
-def service(router_bot, archive):
-    return AgentFileService(router_bot, AgentHistoryService(archive))
+def service(router_bot, archive, registry):
+    return AgentFileService(router_bot, AgentHistoryService(archive, registry))
 
 
 def _carrier(message_id, file_id, size=3, mime_type="text/plain", chat_id=CHAT, text="Вот файл", **changes):

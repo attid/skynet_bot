@@ -57,6 +57,9 @@ class MTLGrist:
     # Hashtag triggers: texts live in Triggers, chats are rows of Media referenced by Triggers.Chats
     TRIGGERS = GristTableConfig("ePz5LKsFPmhe5XCC4z7akA", "Triggers")
 
+    # The external agents (Harness): owner, name, chat_ids, channel_ids, enabled. Read at start and by /reload
+    AGENTS = GristTableConfig("nq7XcSsszkiM6KJHW4TaSn", "AGENTS")
+
 
 @dataclass(frozen=True)
 class AirdropConfigItem:

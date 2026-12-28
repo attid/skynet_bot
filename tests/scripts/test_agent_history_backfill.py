@@ -9,7 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from other.constants import Agent
 from other.message_reader import author_type_from_mtproto, record_from_mtproto
+from services.agent_registry import AgentRegistry
 from scripts import agent_history_backfill as backfill
 from tests.conftest import MemoryAgentMessagesRepository
 
@@ -21,14 +23,7 @@ BOT = SimpleNamespace(id=42, is_bot=True, username="bot", first_name="Bot", last
 ZW = "\u200b"
 
 
-@pytest.fixture(autouse=True)
-def one_agent_group(monkeypatch):
-    from other import constants
-    from other.constants import Agent
-
-    monkeypatch.setattr(
-        constants, "AGENTS", (Agent(name="Вася", owner="vasya", chat_ids=(CHAT,), url="http://harness:8000"),)
-    )
+REGISTRY = AgentRegistry.fixed((Agent(name="Вася", owner="vasya", chat_ids=(CHAT,), url="http://harness:8000"),))
 
 
 def _message(message_id, days_ago=0.0, text="сообщение", caption=None, user=IVAN, **fields):
@@ -235,7 +230,7 @@ async def test_a_chat_no_agent_serves_is_refused_before_telegram(archive):
     client = FakeTelegram([])
     args = backfill._parser().parse_args(["--chat", "999", "--pause", "0"])
 
-    assert await backfill.run(args, client_factory=lambda: client, repository=archive) == 2
+    assert await backfill.run(args, client_factory=lambda: client, repository=archive, registry=REGISTRY) == 2
 
     assert client.started == 0 and client.requests == []
 
@@ -244,7 +239,7 @@ async def test_run_reads_from_the_archive_anchor_and_stops_the_client(archive):
     client = FakeTelegram([_message(message_id, days_ago=5 - message_id) for message_id in range(1, 6)])
     args = backfill._parser().parse_args(["--chat", str(CHAT), "--days", "30", "--pause", "0"])
 
-    code = await backfill.run(args, client_factory=lambda: client, repository=archive)
+    code = await backfill.run(args, client_factory=lambda: client, repository=archive, registry=REGISTRY)
 
     assert code == 0
     assert client.started == 1 and client.stopped == 1
@@ -260,7 +255,7 @@ async def test_the_client_is_stopped_even_when_telegram_fails(archive):
     args = backfill._parser().parse_args(["--chat", str(CHAT), "--pause", "0"])
 
     with pytest.raises(RuntimeError):
-        await backfill.run(args, client_factory=lambda: client, repository=archive)
+        await backfill.run(args, client_factory=lambda: client, repository=archive, registry=REGISTRY)
 
     assert client.stopped == 1
 

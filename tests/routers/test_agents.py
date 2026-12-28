@@ -6,15 +6,14 @@ the production order (agents first, then talk_handlers).
 
 import datetime
 import json
+from dataclasses import replace
 
 import pytest
 from aiogram import types
 
-from other import constants
 from db.repositories import AgentMessageRecord
 from other.bot_marker import MARKER_CHAR, marker_url
 from middlewares.agent_history import AgentHistoryMiddleware
-from other.constants import Agent
 from routers.agents import router as agents_router
 from routers.talk_handlers import router as talk_router
 from services.agent_service import AgentService
@@ -239,11 +238,8 @@ async def test_name_in_a_private_chat_goes_to_the_general_skynet(
 async def test_an_agent_serving_several_groups_is_addressed_in_each(
     mock_telegram, mock_agent, router_app_context, agent_token, monkeypatch
 ):
-    monkeypatch.setattr(
-        constants,
-        "AGENTS",
-        (Agent(name="Вася", owner="vasya", chat_ids=(CHAT, OTHER_CHAT), url=constants.AGENTS[0].url),),
-    )
+    (vasya,) = router_app_context.agent_registry.agents()
+    router_app_context.agent_registry.replace((replace(vasya, chat_ids=(CHAT, OTHER_CHAT)),))
     dp = _dispatcher(router_app_context)
 
     await dp.feed_update(bot=router_app_context.bot, update=_update("Вася, привет", chat_id=OTHER_CHAT))

@@ -6,9 +6,9 @@ from zoneinfo import ZoneInfo
 import pytest
 from aiogram import types
 
-from other import constants
 from other.constants import Agent
 from services import agent_history_service as module
+from services.agent_registry import AgentRegistry
 from services.agent_history_service import (
     AgentHistoryService,
     HistoryQueryError,
@@ -37,9 +37,13 @@ def _message(**fields):
     return types.Message(**base)
 
 
-def _service():
+VASYA = Agent(name="Вася", owner="vasya", chat_ids=(CHAT, 789), url="http://harness:8000")
+
+
+def _service(agents=(VASYA,)):
     archive = MemoryAgentMessagesRepository()
-    return AgentHistoryService(archive), archive
+    registry = AgentRegistry.fixed(agents)
+    return AgentHistoryService(archive, registry), archive
 
 
 def test_utc_takes_a_naive_time_as_utc_and_converts_the_rest():
@@ -159,12 +163,9 @@ def test_record_of_a_published_message_takes_what_is_not_in_the_message():
     assert record.reply_to_message_id == 100 and record.thread_id == 77
 
 
-async def test_the_archive_follows_the_agents_bound_to_the_chat(monkeypatch):
+async def test_the_archive_follows_the_agents_bound_to_the_chat():
     history, archive = _service()
-    monkeypatch.setattr(
-        constants, "AGENTS", (Agent(name="Вася", owner="vasya", chat_ids=(CHAT, 789), url="http://harness:8000"),)
-    )
-    assert AgentHistoryService.archived_chats() == frozenset({CHAT, 789})
+    assert history.archived_chats() == frozenset({CHAT, 789})
 
     await history.archive_incoming(_message())
     await history.archive_incoming(_message(chat=types.Chat(id=123, type="private")))
@@ -172,7 +173,7 @@ async def test_the_archive_follows_the_agents_bound_to_the_chat(monkeypatch):
 
     assert [key for key in archive.records] == [(CHAT, 100)]
 
-    monkeypatch.setattr(constants, "AGENTS", ())
+    history.registry.replace(())
     assert not history.is_archived(CHAT)
 
 

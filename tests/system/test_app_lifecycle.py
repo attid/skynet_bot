@@ -3,7 +3,8 @@ from aiogram import Bot
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 
-from start import on_startup
+from start import load_agents, on_startup
+from services.agent_registry import AgentRegistry, ReloadResult
 from other.constants import MTLChats
 from tests.conftest import TEST_BOT_TOKEN
 from other.config_reader import config
@@ -70,3 +71,32 @@ async def test_shutdown_disposes_async_engine(monkeypatch):
     await start.on_shutdown(FakeBot())
 
     assert engine.disposed is True
+
+
+class LoadedRegistry(AgentRegistry):
+    """A registry whose table is always read fine."""
+
+    async def reload(self) -> ReloadResult:
+        return ReloadResult(ok=True, agents=(), skipped=())
+
+
+async def test_agents_unreadable_at_start_are_told_to_the_owner():
+    bot = FakeBot()
+
+    await load_agents(bot, AgentRegistry.fixed(()), attempts=2, pause=0)
+
+    ((chat_id, text),) = bot.sent_messages
+    assert chat_id == MTLChats.ITolstov
+    assert text == (
+        "Агенты не прочитаны из Grist (2 попыток): Grist: RuntimeError. "
+        "Агенты не отвечают, пока таблица не исправлена и не выполнен /reload."
+    )
+
+
+async def test_agents_read_at_start_or_absent_are_silent():
+    bot = FakeBot()
+
+    await load_agents(bot, LoadedRegistry(), attempts=2, pause=0)
+    await load_agents(bot, None)
+
+    assert bot.sent_messages == []
